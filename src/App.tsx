@@ -1,0 +1,1371 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AudioLines,
+  Menu,
+  Moon,
+  Pause,
+  PhoneOff,
+  Play,
+  Plus,
+  Settings,
+  Square,
+  Sun,
+  Volume2,
+  X,
+} from 'lucide-react';
+import type {
+  AppSettings,
+  Attachment,
+  ChatMessage,
+  ComposerMode,
+  Conversation,
+  ImageAspectRatio,
+} from './types';
+import {
+  DEFAULT_SETTINGS,
+  addMessageToConversation,
+  createConversation,
+  deleteConversation,
+  generateId,
+  renameConversation,
+  sanitizeConversationsForStorage,
+  stripMarkdownForSpeech,
+} from './utils/chatLogic';
+import { getStrings } from './utils/i18n';
+import {
+  EMPTY_MEMORY,
+  buildMemoryPromptBlock,
+  buildWelcomeBackSubtitle,
+  clearUserMemoryStorage,
+  loadUserMemory,
+  saveUserMemory,
+  updateMemoryFromUserTurn,
+  type UserMemory,
+} from './utils/memory';
+import { AHMED_AVATAR_URL, BrandLogo } from './components/BrandLogo';
+import { Composer } from './components/Composer';
+import { MessageItem, type SpeechStatus } from './components/MessageItem';
+import { SettingsModal } from './components/SettingsModal';
+import { Sidebar } from './components/Sidebar';
+import { VoiceModeOverlay } from './components/VoiceModeOverlay';
+
+const STORAGE_CONVS_KEY = 'aan_ai_conversations_v1';
+const STORAGE_SETTINGS_KEY = 'aan_ai_settings_v1';
+const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  0: SpeechRecognitionAlternativeLike;
+}
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((e: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((e: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+function loadSettings(): AppSettings {
+  try {
+    const raw = localStorage.getItem(STORAGE_SETTINGS_KEY);
+    if (!raw) return DEFAULT_SETTINGS;
+    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+function clearSavedConversations(): void {
+  try {
+    localStorage.removeItem(STORAGE_CONVS_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export default function App() {
+  const [settings, setSettings] = useState<AppSettings>(loadSettings);
+  // Start every fresh app launch with a clean empty chat (old messages cleared on exit/reopen),
+  // while Long-Term Memory persists independently in aan_ai_memory_v1.
+  const [conversations, setConversations] = useState<Conversation[]>(() => {
+    clearSavedConversations();
+    return [];
+  });
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [memory, setMemory] = useState<UserMemory>(loadUserMemory);
+
+  const [input, setInput] = useState('');
+  const [mode, setMode] = useState<ComposerMode>('chat');
+  const [aspectRatio, setAspectRatio] = useState<ImageAspectRatio>('1:1');
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [editingImage, setEditingImage] = useState<ChatMessage | null>(null);
+  const [isBusy, setIsBusy] = useState(false);
+
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [voiceCallActive, setVoiceCallActive] = useState(false);
+  const [voiceModeVisible, setVoiceModeVisible] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // Voice & Speech state
+  const [isRecording, setIsRecording] = useState(false);
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  const [speechStatus, setSpeechStatus] = useState<SpeechStatus>('idle');
+
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const baseDictationRef = useRef('');
+
+  const strings = useMemo(() => getStrings(settings.language), [settings.language]);
+
+  const activeConversation = useMemo(
+    () => conversations.find((c) => c.id === activeId) ?? null,
+    [conversations, activeId]
+  );
+
+  const totalMessages = useMemo(
+    () => conversations.reduce((sum, c) => sum + c.messages.length, 0),
+    [conversations]
+  );
+
+  // Sync theme, lang, and dir on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('dark', settings.theme === 'dark');
+    root.lang = settings.language;
+    root.dir = settings.language === 'ar' ? 'rtl' : 'ltr';
+  }, [settings.theme, settings.language]);
+
+  // Persist settings
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [settings]);
+
+  // Persist durable Long-Term Memory separately from chat transcripts
+  useEffect(() => {
+    saveUserMemory(memory);
+  }, [memory]);
+
+  // Clear active chat transcript on full app close/exit while keeping Long-Term Memory intact
+  useEffect(() => {
+    const handleExit = () => {
+      clearSavedConversations();
+    };
+    window.addEventListener('pagehide', handleExit);
+    window.addEventListener('beforeunload', handleExit);
+    return () => {
+      window.removeEventListener('pagehide', handleExit);
+      window.removeEventListener('beforeunload', handleExit);
+    };
+  }, []);
+
+  // Derive prompt memory context & welcome-back greeting
+  const memoryContext = useMemo(
+    () => buildMemoryPromptBlock(memory, settings.language),
+    [memory, settings.language]
+  );
+
+  const welcomeSubtitle = useMemo(
+    () => buildWelcomeBackSubtitle(memory, settings.language) ?? strings.welcomeSubtitle,
+    [memory, settings.language, strings.welcomeSubtitle]
+  );
+
+  // Persist current-session conversations safely (cleared again on full app reopen)
+  useEffect(() => {
+    try {
+      const sanitized = sanitizeConversationsForStorage(conversations);
+      localStorage.setItem(STORAGE_CONVS_KEY, JSON.stringify(sanitized));
+    } catch {
+      // Quota exceeded (e.g. many large base64 images) - keep running in memory
+    }
+  }, [conversations]);
+
+  // Auto-scroll when messages update
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [activeConversation?.messages.length, isBusy]);
+
+  // Stop any audio playback on unmount
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+      recognitionRef.current?.stop();
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+      audioElRef.current?.pause();
+    };
+  }, []);
+
+  const showNotice = useCallback((msg: string) => {
+    setNotice(msg);
+  }, []);
+
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const stopSpeech = useCallback(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    if (audioElRef.current) {
+      audioElRef.current.pause();
+      audioElRef.current.currentTime = 0;
+      audioElRef.current = null;
+    }
+    setSpeakingMessageId(null);
+    setSpeechStatus('idle');
+  }, []);
+
+  const speakWithBrowser = useCallback(
+    (messageId: string, text: string) => {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        showNotice(strings.micUnsupported);
+        return;
+      }
+      const cleaned = stripMarkdownForSpeech(text);
+      if (!cleaned) return;
+
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(cleaned);
+      const hasArabic = /[\u0600-\u06FF]/.test(cleaned);
+      const targetLang = hasArabic ? 'ar' : 'en';
+      utterance.lang = hasArabic ? 'ar-EG' : 'en-US';
+      utterance.rate = settings.speechRate;
+
+      const voices = window.speechSynthesis.getVoices();
+      const preferred =
+        voices.find((v) => v.lang.toLowerCase().startsWith(targetLang)) ||
+        voices.find((v) => v.default);
+      if (preferred) utterance.voice = preferred;
+
+      utterance.onstart = () => {
+        setSpeakingMessageId(messageId);
+        setSpeechStatus('playing');
+      };
+      utterance.onpause = () => setSpeechStatus('paused');
+      utterance.onresume = () => setSpeechStatus('playing');
+      utterance.onend = () => {
+        setSpeakingMessageId(null);
+        setSpeechStatus('idle');
+      };
+      utterance.onerror = () => {
+        setSpeakingMessageId(null);
+        setSpeechStatus('idle');
+      };
+
+      setSpeakingMessageId(messageId);
+      setSpeechStatus('playing');
+      window.speechSynthesis.speak(utterance);
+    },
+    [settings.speechRate, showNotice, strings.micUnsupported]
+  );
+
+  const speakMessage = useCallback(
+    async (message: ChatMessage) => {
+      const text = message.content;
+      if (!text.trim()) return;
+
+      // Toggle pause/resume if clicking the currently active message
+      if (speakingMessageId === message.id) {
+        if (settings.voiceEngine === 'gemini' && audioElRef.current) {
+          if (speechStatus === 'playing') {
+            audioElRef.current.pause();
+            setSpeechStatus('paused');
+          } else if (speechStatus === 'paused') {
+            await audioElRef.current.play();
+            setSpeechStatus('playing');
+          }
+          return;
+        }
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          if (speechStatus === 'playing') {
+            window.speechSynthesis.pause();
+            setSpeechStatus('paused');
+          } else if (speechStatus === 'paused') {
+            window.speechSynthesis.resume();
+            setSpeechStatus('playing');
+          }
+          return;
+        }
+      }
+
+      stopSpeech();
+
+      if (settings.voiceEngine === 'gemini') {
+        const cleaned = stripMarkdownForSpeech(text);
+        if (!cleaned) return;
+        setSpeakingMessageId(message.id);
+        setSpeechStatus('loading');
+        try {
+          const res = await fetch('/api/tts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              text: cleaned,
+              language: /[\u0600-\u06FF]/.test(cleaned) ? 'ar' : 'en',
+              voice: settings.geminiVoice,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok || !data.audioDataUrl) {
+            // Fall back cleanly to browser speech with a clear notice
+            showNotice(data.error || 'تعذّر استخدام صوت Gemini حالياً، تم التحويل لصوت المتصفح.');
+            speakWithBrowser(message.id, text);
+            return;
+          }
+          const audio = new Audio(data.audioDataUrl);
+          audio.playbackRate = settings.speechRate;
+          audioElRef.current = audio;
+          audio.onplay = () => setSpeechStatus('playing');
+          audio.onpause = () => {
+            if (!audio.ended) setSpeechStatus('paused');
+          };
+          audio.onended = () => {
+            setSpeakingMessageId(null);
+            setSpeechStatus('idle');
+            audioElRef.current = null;
+          };
+          audio.onerror = () => {
+            setSpeakingMessageId(null);
+            setSpeechStatus('idle');
+            audioElRef.current = null;
+          };
+          await audio.play();
+        } catch {
+          speakWithBrowser(message.id, text);
+        }
+        return;
+      }
+
+      speakWithBrowser(message.id, text);
+    },
+    [
+      settings.geminiVoice,
+      settings.speechRate,
+      settings.voiceEngine,
+      showNotice,
+      speakWithBrowser,
+      speakingMessageId,
+      speechStatus,
+      stopSpeech,
+    ]
+  );
+
+  // Microphone toggle (Web Speech API)
+  const toggleRecording = useCallback(() => {
+    if (isRecording) {
+      recognitionRef.current?.stop();
+      setIsRecording(false);
+      return;
+    }
+
+    const win = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionLike;
+      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+    };
+    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      showNotice(strings.micUnsupported);
+      return;
+    }
+
+    try {
+      stopSpeech();
+      const rec = new SpeechRec();
+      rec.lang = settings.language === 'ar' ? 'ar-EG' : 'en-US';
+      rec.interimResults = true;
+      rec.continuous = false;
+      baseDictationRef.current = input.trim() ? `${input.trim()} ` : '';
+
+      rec.onresult = (event) => {
+        let interim = '';
+        let finalText = '';
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const transcript = event.results[i][0].transcript;
+          if (event.results[i].isFinal) {
+            finalText += transcript;
+          } else {
+            interim += transcript;
+          }
+        }
+        if (finalText) {
+          baseDictationRef.current += `${finalText} `;
+        }
+        setInput(`${baseDictationRef.current}${interim}`.trimStart());
+      };
+
+      rec.onerror = (e) => {
+        setIsRecording(false);
+        if (e?.error === 'not-allowed') {
+          showNotice(
+            settings.language === 'ar'
+              ? 'يرجى السماح بصلاحية الميكروفون في المتصفح للتحدث.'
+              : 'Please allow microphone access in your browser to dictate.'
+          );
+        }
+      };
+      rec.onend = () => {
+        setIsRecording(false);
+      };
+
+      recognitionRef.current = rec;
+      setIsRecording(true);
+      rec.start();
+    } catch {
+      setIsRecording(false);
+      showNotice(strings.micUnsupported);
+    }
+  }, [input, isRecording, settings.language, showNotice, stopSpeech, strings.micUnsupported]);
+
+  const handleAddFiles = useCallback(
+    async (files: FileList) => {
+      const added: Attachment[] = [];
+
+      for (const file of Array.from(files)) {
+        if (file.size > MAX_FILE_BYTES) {
+          showNotice(strings.fileTooLarge);
+          continue;
+        }
+
+        const isImage = file.type.startsWith('image/');
+        const isPdf = file.type === 'application/pdf';
+        const isText =
+          file.type.startsWith('text/') ||
+          /\.(txt|md|csv|json|js|ts|tsx|jsx|py|html|css|sql|xml)$/i.test(file.name);
+
+        if (!isImage && !isPdf && !isText) {
+          showNotice(strings.unsupportedFile);
+          continue;
+        }
+
+        if (isText) {
+          const textContent = await file.text();
+          added.push({
+            id: generateId(),
+            name: file.name,
+            mimeType: file.type || 'text/plain',
+            size: file.size,
+            data: '',
+            kind: 'text',
+            textContent,
+          });
+        } else {
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = () => reject(new Error('Failed to read file'));
+            reader.readAsDataURL(file);
+          });
+          const commaIdx = dataUrl.indexOf(',');
+          const rawBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+          added.push({
+            id: generateId(),
+            name: file.name,
+            mimeType: file.type || (isPdf ? 'application/pdf' : 'image/png'),
+            size: file.size,
+            data: rawBase64,
+            previewUrl: isImage ? dataUrl : undefined,
+            kind: isImage ? 'image' : 'document',
+          });
+        }
+      }
+
+      if (added.length > 0) {
+        setAttachments((prev) => [...prev, ...added]);
+      }
+    },
+    [showNotice, strings.fileTooLarge, strings.unsupportedFile]
+  );
+
+  const handleNewChat = useCallback(() => {
+    abortControllerRef.current?.abort();
+    stopSpeech();
+    setIsBusy(false);
+    setActiveId(null);
+    setAttachments([]);
+    setEditingImage(null);
+    setInput('');
+    setNotice(null);
+  }, [stopSpeech]);
+
+  const handleStopGenerating = useCallback(() => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setIsBusy(false);
+    setConversations((prev) =>
+      prev.map((c) => ({
+        ...c,
+        messages: c.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m)),
+      }))
+    );
+  }, []);
+
+  const ensureConversation = useCallback((): string => {
+    if (activeId && conversations.some((c) => c.id === activeId)) {
+      return activeId;
+    }
+    const created = createConversation(strings.newChat);
+    setConversations((prev) => [created, ...prev]);
+    setActiveId(created.id);
+    return created.id;
+  }, [activeId, conversations, strings.newChat]);
+
+  const runChatStream = useCallback(
+    async (convId: string, historyForServer: ChatMessage[], assistantMsgId: string) => {
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      setIsBusy(true);
+
+      let accumulated = '';
+      let hadError = false;
+
+      try {
+        const res = await fetch('/api/chat/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            language: settings.language,
+            customInstruction: settings.customInstruction,
+            memoryContext: buildMemoryPromptBlock(memory, settings.language),
+            messages: historyForServer.map((m) => ({
+              role: m.role,
+              type: m.type,
+              content: m.content,
+              attachments: m.attachments?.map((att) => ({
+                name: att.name,
+                mimeType: att.mimeType,
+                data: att.data,
+                kind: att.kind,
+                textContent: att.textContent,
+              })),
+            })),
+          }),
+        });
+
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          throw new Error(errBody.error || `HTTP ${res.status}`);
+        }
+
+        const reader = res.body?.getReader();
+        if (!reader) {
+          throw new Error('Streaming response unavailable.');
+        }
+
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split('\n\n');
+          buffer = frames.pop() ?? '';
+
+          for (const frame of frames) {
+            let eventName = 'message';
+            let dataLine = '';
+            for (const line of frame.split('\n')) {
+              if (line.startsWith('event:')) {
+                eventName = line.slice(6).trim();
+              } else if (line.startsWith('data:')) {
+                dataLine += line.slice(5).trim();
+              }
+            }
+            if (!dataLine) continue;
+
+            const payload = JSON.parse(dataLine) as { text?: string; message?: string };
+            if (eventName === 'delta' && payload.text) {
+              accumulated += payload.text;
+              setConversations((prev) =>
+                prev.map((c) =>
+                  c.id !== convId
+                    ? c
+                    : {
+                        ...c,
+                        updatedAt: Date.now(),
+                        messages: c.messages.map((m) =>
+                          m.id === assistantMsgId ? { ...m, content: accumulated } : m
+                        ),
+                      }
+                )
+              );
+            } else if (eventName === 'error') {
+              hadError = true;
+              throw new Error(payload.message || 'Streaming error');
+            }
+          }
+        }
+
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id !== convId
+              ? c
+              : {
+                  ...c,
+                  messages: c.messages.map((m) =>
+                    m.id === assistantMsgId ? { ...m, isStreaming: false, content: accumulated } : m
+                  ),
+                }
+          )
+        );
+
+        if (settings.autoSpeak && accumulated.trim() && !hadError) {
+          speakMessage({
+            id: assistantMsgId,
+            role: 'assistant',
+            type: 'text',
+            content: accumulated,
+            createdAt: Date.now(),
+          });
+        }
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') {
+          return;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id !== convId
+              ? c
+              : {
+                  ...c,
+                  messages: c.messages.map((m) =>
+                    m.id === assistantMsgId
+                      ? { ...m, isStreaming: false, error: true, content: message }
+                      : m
+                  ),
+                }
+          )
+        );
+      } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+        setIsBusy(false);
+      }
+    },
+    [memory, settings.autoSpeak, settings.customInstruction, settings.language, speakMessage]
+  );
+
+  const runImageGeneration = useCallback(
+    async (convId: string, prompt: string, ratio: ImageAspectRatio, sourceMsg?: ChatMessage | null) => {
+      const assistantMsgId = generateId();
+      const placeholder: ChatMessage = {
+        id: assistantMsgId,
+        role: 'assistant',
+        type: 'image',
+        content: prompt,
+        imagePrompt: prompt,
+        aspectRatio: ratio,
+        createdAt: Date.now(),
+        isStreaming: true,
+      };
+
+      setConversations((prev) => addMessageToConversation(prev, convId, placeholder, false));
+      setIsBusy(true);
+
+      let sourceImage: { data: string; mimeType: string } | undefined;
+      if (sourceMsg?.imageUrl && sourceMsg.imageUrl.startsWith('data:')) {
+        const commaIdx = sourceMsg.imageUrl.indexOf(',');
+        if (commaIdx >= 0) {
+          sourceImage = {
+            data: sourceMsg.imageUrl.slice(commaIdx + 1),
+            mimeType: sourceMsg.imageMimeType || 'image/png',
+          };
+        }
+      }
+
+      try {
+        const res = await fetch('/api/images/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt,
+            aspectRatio: ratio,
+            sourceImage,
+            language: settings.language,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.imageUrl) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id !== convId
+              ? c
+              : {
+                  ...c,
+                  messages: c.messages.map((m) =>
+                    m.id === assistantMsgId
+                      ? {
+                          ...m,
+                          isStreaming: false,
+                          imageUrl: data.imageUrl,
+                          imageMimeType: data.mimeType,
+                          imagePrompt: data.prompt || prompt,
+                          aspectRatio: data.aspectRatio || ratio,
+                        }
+                      : m
+                  ),
+                }
+          )
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id !== convId
+              ? c
+              : {
+                  ...c,
+                  messages: c.messages.map((m) =>
+                    m.id === assistantMsgId
+                      ? {
+                          ...m,
+                          type: 'text',
+                          isStreaming: false,
+                          error: true,
+                          content: message,
+                        }
+                      : m
+                  ),
+                }
+          )
+        );
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [settings.language]
+  );
+
+  const handleSubmit = useCallback(
+    async (overridePrompt?: string) => {
+      if (isBusy) return;
+      const text = (overridePrompt ?? input).trim();
+      if (!text && attachments.length === 0) return;
+
+      if (isRecording) {
+        recognitionRef.current?.stop();
+        setIsRecording(false);
+      }
+      stopSpeech();
+      setNotice(null);
+
+      const convId = ensureConversation();
+      // Update durable Long-Term Memory immediately (independent of active chat transcript)
+      if (text) {
+        setMemory((prev) => {
+          const next = updateMemoryFromUserTurn(prev, text);
+          saveUserMemory(next);
+          return next;
+        });
+      }
+      const userMsg: ChatMessage = {
+        id: generateId(),
+        role: 'user',
+        type: 'text',
+        content: text,
+        createdAt: Date.now(),
+        attachments: mode === 'chat' && attachments.length > 0 ? [...attachments] : undefined,
+      };
+
+      const existingMessages = conversations.find((c) => c.id === convId)?.messages ?? [];
+      const updatedHistory = [...existingMessages, userMsg];
+
+      setConversations((prev) => addMessageToConversation(prev, convId, userMsg, true));
+      if (overridePrompt === undefined) setInput('');
+      setAttachments([]);
+
+      if (mode === 'image') {
+        const source = editingImage;
+        setEditingImage(null);
+        await runImageGeneration(convId, text, aspectRatio, source);
+        return;
+      }
+
+      const assistantMsgId = generateId();
+      const assistantPlaceholder: ChatMessage = {
+        id: assistantMsgId,
+        role: 'assistant',
+        type: 'text',
+        content: '',
+        createdAt: Date.now(),
+        isStreaming: true,
+      };
+      setConversations((prev) => addMessageToConversation(prev, convId, assistantPlaceholder, false));
+      await runChatStream(convId, updatedHistory, assistantMsgId);
+    },
+    [
+      aspectRatio,
+      attachments,
+      conversations,
+      editingImage,
+      ensureConversation,
+      input,
+      isBusy,
+      isRecording,
+      mode,
+      runChatStream,
+      runImageGeneration,
+      stopSpeech,
+    ]
+  );
+
+  const handleRetryLast = useCallback(async () => {
+    if (!activeConversation || isBusy) return;
+    const msgs = [...activeConversation.messages];
+    if (msgs.length === 0) return;
+
+    // Remove trailing assistant message(s) so we retry the last user turn
+    while (msgs.length > 0 && msgs[msgs.length - 1].role === 'assistant') {
+      msgs.pop();
+    }
+    if (msgs.length === 0) return;
+
+    stopSpeech();
+    const assistantMsgId = generateId();
+    const placeholder: ChatMessage = {
+      id: assistantMsgId,
+      role: 'assistant',
+      type: 'text',
+      content: '',
+      createdAt: Date.now(),
+      isStreaming: true,
+    };
+
+    setConversations((prev) =>
+      prev.map((c) =>
+        c.id === activeConversation.id
+          ? { ...c, updatedAt: Date.now(), messages: [...msgs, placeholder] }
+          : c
+      )
+    );
+    await runChatStream(activeConversation.id, msgs, assistantMsgId);
+  }, [activeConversation, isBusy, runChatStream, stopSpeech]);
+
+  const handleEditImage = useCallback((message: ChatMessage) => {
+    setMode('image');
+    setEditingImage(message);
+    if (message.aspectRatio) setAspectRatio(message.aspectRatio);
+  }, []);
+
+  const handleUploadImageToEdit = useCallback(
+    async (file: File) => {
+      if (file.size > MAX_FILE_BYTES) {
+        showNotice(strings.fileTooLarge);
+        return;
+      }
+      if (!file.type.startsWith('image/')) {
+        showNotice(strings.unsupportedFile);
+        return;
+      }
+      try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(new Error('Failed to read image'));
+          reader.readAsDataURL(file);
+        });
+        setMode('image');
+        setEditingImage({
+          id: generateId(),
+          role: 'assistant',
+          type: 'image',
+          content: file.name,
+          imagePrompt: file.name,
+          imageUrl: dataUrl,
+          imageMimeType: file.type || 'image/png',
+          aspectRatio,
+          createdAt: Date.now(),
+        });
+      } catch {
+        showNotice(strings.unsupportedFile);
+      }
+    },
+    [aspectRatio, showNotice, strings.fileTooLarge, strings.unsupportedFile]
+  );
+
+  const handleRegenerateImage = useCallback(
+    async (message: ChatMessage) => {
+      if (!activeConversation || isBusy || !message.imagePrompt) return;
+      await runImageGeneration(
+        activeConversation.id,
+        message.imagePrompt,
+        message.aspectRatio || aspectRatio,
+        null
+      );
+    },
+    [activeConversation, aspectRatio, isBusy, runImageGeneration]
+  );
+
+  const handleMessageFeedback = useCallback(
+    (messageId: string, feedback: 'like' | 'dislike' | null) => {
+      if (!activeId) return;
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id !== activeId
+            ? c
+            : {
+                ...c,
+                messages: c.messages.map((m) =>
+                  m.id === messageId ? { ...m, feedback } : m
+                ),
+              }
+        )
+      );
+    },
+    [activeId]
+  );
+
+  const handleDeleteMessage = useCallback(
+    (messageId: string) => {
+      if (!activeId) return;
+      if (speakingMessageId === messageId) {
+        stopSpeech();
+      }
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id !== activeId
+            ? c
+            : {
+                ...c,
+                updatedAt: Date.now(),
+                messages: c.messages.filter((m) => m.id !== messageId),
+              }
+        )
+      );
+    },
+    [activeId, speakingMessageId, stopSpeech]
+  );
+
+  const handleToggleActiveSpeech = useCallback(async () => {
+    if (!speakingMessageId || !activeConversation) return;
+    const msg = activeConversation.messages.find((m) => m.id === speakingMessageId);
+    if (msg) {
+      await speakMessage(msg);
+    }
+  }, [activeConversation, speakMessage, speakingMessageId]);
+
+  const handleExportChats = useCallback(() => {
+    const blob = new Blob([JSON.stringify(conversations, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ahmed-abou-el-nile-ai-chats-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, [conversations]);
+
+  const handleClearAllChats = useCallback(() => {
+    stopSpeech();
+    setConversations([]);
+    setActiveId(null);
+    clearSavedConversations();
+    // Intentionally preserve Long-Term Memory when clearing chat history
+  }, [stopSpeech]);
+
+  const handleClearMemory = useCallback(() => {
+    clearUserMemoryStorage();
+    setMemory(EMPTY_MEMORY);
+    showNotice(strings.memoryCleared);
+  }, [showNotice, strings.memoryCleared]);
+
+  const isEmpty = !activeConversation || activeConversation.messages.length === 0;
+  const lastAssistantId = useMemo(() => {
+    if (!activeConversation) return null;
+    for (let i = activeConversation.messages.length - 1; i >= 0; i -= 1) {
+      if (activeConversation.messages[i].role === 'assistant') {
+        return activeConversation.messages[i].id;
+      }
+    }
+    return null;
+  }, [activeConversation]);
+
+  return (
+    <div className="flex h-dvh w-full overflow-hidden bg-white text-zinc-900 dark:bg-black dark:text-zinc-100">
+      {/* Sidebar */}
+      <Sidebar
+        conversations={conversations}
+        activeId={activeId}
+        isOpen={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        onSelect={(id) => {
+          stopSpeech();
+          setActiveId(id);
+          setNotice(null);
+        }}
+        onNewChat={handleNewChat}
+        onRename={(id, title) => setConversations((prev) => renameConversation(prev, id, title))}
+        onDelete={(id) => {
+          setConversations((prev) => deleteConversation(prev, id));
+          if (activeId === id) setActiveId(null);
+        }}
+        onOpenSettings={() => setSettingsOpen(true)}
+        theme={settings.theme}
+        onToggleTheme={() =>
+          updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
+        }
+        strings={strings}
+        displayName={settings.displayName}
+      />
+
+      {/* Main Column */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Persistent Sticky Top Header with Ahmed Abou El Nile name (NO photo beside name) */}
+        <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-zinc-200/80 bg-white/95 px-3 backdrop-blur-md dark:border-zinc-900 dark:bg-black/95 sm:px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              aria-label={strings.sidebarOpen}
+              className="rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-900 lg:hidden"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <h1 className="truncate text-base font-semibold tracking-tight text-zinc-950 dark:text-white whitespace-nowrap">
+              {strings.brandName}
+            </h1>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
+              }
+              aria-label={strings.toggleTheme}
+              title={settings.theme === 'dark' ? strings.lightMode : strings.darkMode}
+              className="rounded-lg p-2 text-zinc-600 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            >
+              {settings.theme === 'dark' ? <Sun className="h-[18px] w-[18px]" /> : <Moon className="h-[18px] w-[18px]" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              aria-label={strings.settings}
+              title={strings.settings}
+              className="rounded-lg p-2 text-zinc-600 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            >
+              <Settings className="h-[18px] w-[18px]" />
+            </button>
+            <button
+              type="button"
+              onClick={handleNewChat}
+              aria-label={strings.newChat}
+              title={strings.newChat}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white whitespace-nowrap sm:hidden"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* Chat area with fixed full-screen wallpaper behind messages & composer */}
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          {/* Fixed Chat Wallpaper (does not scroll with messages) */}
+          <div
+            className="pointer-events-none absolute inset-0 z-0 overflow-hidden"
+            aria-hidden="true"
+          >
+            <img
+              src={AHMED_AVATAR_URL}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="h-full w-full object-cover object-center"
+            />
+            {/* Translucent scrim keeps text and bubbles crisp while preserving the photo clearly */}
+            <div className="absolute inset-0 bg-white/65 dark:bg-black/50" />
+          </div>
+
+          {/* Minimized Live Voice Call Bar (Return to Voice Mode or End Call) */}
+          {voiceCallActive && !voiceModeVisible && (
+            <div className="relative z-10 mx-auto mt-2 flex w-full max-w-3xl items-center justify-between gap-3 px-4">
+            <div className="flex w-full items-center justify-between gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-950/50 dark:text-emerald-200">
+              <button
+                type="button"
+                onClick={() => setVoiceModeVisible(true)}
+                className="inline-flex min-w-0 flex-1 items-center gap-2 font-medium hover:underline text-start"
+              >
+                <AudioLines className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span className="truncate">
+                  {settings.language === 'ar'
+                    ? 'العودة إلى المحادثة الصوتية'
+                    : 'Return to Voice Conversation'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setVoiceCallActive(false);
+                  setVoiceModeVisible(false);
+                }}
+                aria-label={settings.language === 'ar' ? 'إنهاء المكالمة الصوتية' : 'End voice call'}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-red-500 whitespace-nowrap"
+              >
+                <PhoneOff className="h-3.5 w-3.5" />
+                <span>{settings.language === 'ar' ? 'إنهاء المكالمة' : 'End'}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Inline Notice Banner */}
+        {notice && (
+          <div className="relative z-10 mx-auto mt-2 flex w-full max-w-3xl items-center justify-between gap-3 px-4">
+            <div className="flex w-full items-center justify-between gap-3 rounded-xl border border-amber-300/70 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200">
+              <span>{notice}</span>
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                aria-label={strings.cancel}
+                className="shrink-0 rounded p-0.5 hover:bg-amber-200/60 dark:hover:bg-amber-900/60"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Main Viewport */}
+        {isEmpty ? (
+          <main className="relative z-10 flex flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-8">
+            <div className="flex w-full max-w-3xl flex-col items-center text-center">
+              <BrandLogo size={52} className="mb-5 shadow-md" />
+              <h2 className="text-balance text-2xl font-bold tracking-tight text-zinc-950 drop-shadow-sm dark:text-white sm:text-3xl">
+                {strings.welcomeTitle}
+              </h2>
+              <p className="mt-2.5 max-w-xl text-base leading-relaxed text-zinc-800 dark:text-zinc-200">
+                {welcomeSubtitle}
+              </p>
+
+              {/* Composer positioned directly beneath the welcome message */}
+              <div className="mt-8 w-full text-start">
+                <Composer
+                  value={input}
+                  onChange={setInput}
+                  onSubmit={() => handleSubmit()}
+                  onStop={handleStopGenerating}
+                  isBusy={isBusy}
+                  mode={mode}
+                  onModeChange={(m) => {
+                    setMode(m);
+                    if (m === 'chat') setEditingImage(null);
+                  }}
+                  aspectRatio={aspectRatio}
+                  onAspectRatioChange={setAspectRatio}
+                  attachments={attachments}
+                  onAddFiles={handleAddFiles}
+                  onRemoveAttachment={(id) =>
+                    setAttachments((prev) => prev.filter((a) => a.id !== id))
+                  }
+                  onUploadImageToEdit={handleUploadImageToEdit}
+                  isRecording={isRecording}
+                  onToggleRecording={toggleRecording}
+                  onOpenVoiceMode={() => {
+                    stopSpeech();
+                    setVoiceCallActive(true);
+                    setVoiceModeVisible(true);
+                  }}
+                  editingImage={editingImage}
+                  onCancelEditImage={() => setEditingImage(null)}
+                  strings={strings}
+                  centered
+                />
+              </div>
+
+              {/* Clean quick prompt suggestions */}
+              <div className="mt-5 grid w-full max-w-3xl grid-cols-1 gap-2 sm:grid-cols-2">
+                {(mode === 'image' ? strings.imagePrompts : strings.quickPrompts).map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    onClick={() => handleSubmit(prompt)}
+                    className="rounded-xl border border-zinc-200/80 bg-white/85 px-3.5 py-2.5 text-start text-xs leading-5 text-zinc-800 backdrop-blur-md transition-colors hover:bg-white dark:border-zinc-700/70 dark:bg-black/65 dark:text-zinc-200 dark:hover:bg-black/80"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </main>
+        ) : (
+          <>
+            <main className="relative z-10 flex-1 overflow-y-auto">
+              <div className="mx-auto w-full max-w-3xl py-4">
+                {activeConversation.messages.map((msg) => (
+                  <MessageItem
+                    key={msg.id}
+                    message={msg}
+                    strings={strings}
+                    speechStatus={speakingMessageId === msg.id ? speechStatus : 'idle'}
+                    onSpeakToggle={speakMessage}
+                    onFeedback={handleMessageFeedback}
+                    onDeleteMessage={handleDeleteMessage}
+                    onRetry={handleRetryLast}
+                    onEditImage={handleEditImage}
+                    onRegenerateImage={handleRegenerateImage}
+                    isLastAssistant={msg.id === lastAssistantId}
+                    isBusy={isBusy}
+                  />
+                ))}
+                <div ref={messagesEndRef} className="h-4" />
+              </div>
+            </main>
+
+            {/* Floating Audio Playback Indicator (shown while reading a reply aloud) */}
+            {speakingMessageId && speechStatus !== 'idle' && (
+              <div className="relative z-10 mx-auto mb-2 w-full max-w-3xl px-3 sm:px-4">
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="flex items-center justify-between gap-3 rounded-2xl border border-purple-500/40 bg-white/95 px-3.5 py-2 shadow-lg backdrop-blur-md dark:border-purple-500/40 dark:bg-[#17171C]/95"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-purple-600/20 text-purple-700 dark:text-purple-300">
+                      <Volume2
+                        className={`h-4 w-4 ${speechStatus === 'playing' || speechStatus === 'loading' ? 'animate-pulse' : ''}`}
+                      />
+                    </span>
+                    <span className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                      {speechStatus === 'loading'
+                        ? strings.preparingAudio
+                        : speechStatus === 'paused'
+                          ? strings.speechPaused
+                          : strings.readingAloud}
+                    </span>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {speechStatus !== 'loading' && (
+                      <button
+                        type="button"
+                        onClick={handleToggleActiveSpeech}
+                        aria-label={speechStatus === 'playing' ? strings.pauseSpeech : strings.resumeSpeech}
+                        title={speechStatus === 'playing' ? strings.pauseSpeech : strings.resumeSpeech}
+                        className="flex h-8 w-8 items-center justify-center rounded-full bg-purple-600 text-white transition-colors hover:bg-purple-500"
+                      >
+                        {speechStatus === 'playing' ? (
+                          <Pause className="h-3.5 w-3.5" />
+                        ) : (
+                          <Play className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={stopSpeech}
+                      aria-label={strings.stopSpeech}
+                      title={strings.stopSpeech}
+                      className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-200 text-zinc-800 transition-colors hover:bg-red-500 hover:text-white dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-red-600 dark:hover:text-white"
+                    >
+                      <Square className="h-3 w-3 fill-current" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div
+              className="relative z-10 shrink-0 bg-gradient-to-t from-white/80 via-white/35 to-transparent pt-1.5 dark:from-black/75 dark:via-black/30"
+              style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
+            >
+              <Composer
+                value={input}
+                onChange={setInput}
+                onSubmit={() => handleSubmit()}
+                onStop={handleStopGenerating}
+                isBusy={isBusy}
+                mode={mode}
+                onModeChange={(m) => {
+                  setMode(m);
+                  if (m === 'chat') setEditingImage(null);
+                }}
+                aspectRatio={aspectRatio}
+                onAspectRatioChange={setAspectRatio}
+                attachments={attachments}
+                onAddFiles={handleAddFiles}
+                onRemoveAttachment={(id) =>
+                  setAttachments((prev) => prev.filter((a) => a.id !== id))
+                }
+                onUploadImageToEdit={handleUploadImageToEdit}
+                isRecording={isRecording}
+                onToggleRecording={toggleRecording}
+                onOpenVoiceMode={() => {
+                  stopSpeech();
+                  setVoiceCallActive(true);
+                  setVoiceModeVisible(true);
+                }}
+                editingImage={editingImage}
+                onCancelEditImage={() => setEditingImage(null)}
+                strings={strings}
+              />
+            </div>
+          </>
+        )}
+        </div>
+      </div>
+
+      {/* Settings Modal */}
+      <SettingsModal
+        isOpen={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        settings={settings}
+        onUpdateSettings={updateSettings}
+        conversationsCount={conversations.length}
+        messagesCount={totalMessages}
+        onExportChats={handleExportChats}
+        onClearAllChats={handleClearAllChats}
+        memory={memory}
+        onClearMemory={handleClearMemory}
+        strings={strings}
+      />
+
+      {/* Real-Time Gemini Live Voice Mode */}
+      <VoiceModeOverlay
+        isActive={voiceCallActive}
+        isVisible={voiceModeVisible}
+        onBackToChat={() => setVoiceModeVisible(false)}
+        onEndCall={() => {
+          setVoiceCallActive(false);
+          setVoiceModeVisible(false);
+        }}
+        onSendTextMessage={(text) => {
+          handleSubmit(text);
+        }}
+        onPickAttachment={() => {
+          setVoiceModeVisible(false);
+        }}
+        language={settings.language}
+        voice={settings.geminiVoice}
+        onVoiceChange={(geminiVoice) => updateSettings({ geminiVoice })}
+        memoryContext={memoryContext}
+      />
+    </div>
+  );
+}

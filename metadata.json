@@ -1,0 +1,6 @@
+{
+  "name": "أحمد أبو النيل | Ahmed Abou El Nile AI",
+  "description": "تطبيق ذكاء اصطناعي متكامل للمحادثات المباشرة، تحليل الصور والملفات، الصوت، وإنشاء الصور باسم أحمد أبو النيل.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

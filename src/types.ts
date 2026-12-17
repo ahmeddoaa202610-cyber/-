@@ -1,0 +1,52 @@
+export type Language = 'ar' | 'en';
+export type Theme = 'dark' | 'light';
+export type ComposerMode = 'chat' | 'image';
+export type ImageAspectRatio = '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
+export type VoiceEngine = 'browser' | 'gemini';
+
+export interface Attachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  data: string; // raw base64 without data URL prefix (for images/docs)
+  previewUrl?: string; // data URL for thumbnail display
+  kind: 'image' | 'document' | 'text';
+  textContent?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  type: 'text' | 'image';
+  content: string;
+  createdAt: number;
+  attachments?: Attachment[];
+  imageUrl?: string;
+  imageMimeType?: string;
+  imagePrompt?: string;
+  aspectRatio?: ImageAspectRatio;
+  error?: boolean;
+  isStreaming?: boolean;
+  feedback?: 'like' | 'dislike' | null;
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  messages: ChatMessage[];
+}
+
+export interface AppSettings {
+  language: Language;
+  theme: Theme;
+  speechRate: number; // 0.6 to 1.8
+  autoSpeak: boolean;
+  voiceEngine: VoiceEngine;
+  geminiVoice: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
+  displayName: string;
+  email: string;
+  customInstruction: string;
+}
