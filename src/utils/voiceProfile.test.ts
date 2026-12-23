@@ -21,19 +21,19 @@ test('default settings use normal Gemini AI voice with autoSpeak enabled', () =>
 });
 
 test('resolveServerVoice always resolves to a valid standard Gemini voice without unconfigured errors', () => {
-  assert.deepEqual(resolveServerVoice('ahmed-personal', {}), {
+  assert.deepEqual(resolveServerVoice('ahmed-personal'), {
     requestedId: 'ar-eg-concierge-1',
     mode: 'prebuilt',
     voiceId: 'ar-eg-concierge-1',
   });
 
-  assert.deepEqual(resolveServerVoice('ar-eg-techagent-12', {}), {
+  assert.deepEqual(resolveServerVoice('ar-eg-techagent-12'), {
     requestedId: 'ar-eg-techagent-12',
     mode: 'prebuilt',
     voiceId: 'ar-eg-techagent-12',
   });
 
-  assert.deepEqual(resolveServerVoice('unknown-voice', {}), {
+  assert.deepEqual(resolveServerVoice('unknown-voice'), {
     requestedId: 'ar-eg-concierge-1',
     mode: 'prebuilt',
     voiceId: 'ar-eg-concierge-1',

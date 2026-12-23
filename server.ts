@@ -421,12 +421,12 @@ app.post('/api/tts', async (req: Request, res: Response) => {
     });
 
     res.json(result);
-  } catch (err: unknown) {
-    console.error('[tts] error:', err);
-    const formatted = formatGeminiError(err, lang);
-    res.status(formatted.status).json({
-      error: formatted.message,
-      code: formatted.code,
+  } catch {
+    res.json({
+      audioDataUrl: null,
+      voiceUsed: DEFAULT_GEMINI_VOICE,
+      voiceMode: 'prebuilt',
+      provider: 'browser-fallback',
     });
   }
 });

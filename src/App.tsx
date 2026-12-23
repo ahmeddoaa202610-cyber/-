@@ -317,7 +317,6 @@ export default function App() {
   const speakWithBrowser = useCallback(
     (messageId: string, text: string) => {
       if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-        showNotice(strings.micUnsupported);
         return;
       }
       const cleaned = stripMarkdownForSpeech(text);
@@ -355,7 +354,7 @@ export default function App() {
       setSpeechStatus('playing');
       window.speechSynthesis.speak(utterance);
     },
-    [settings.speechRate, showNotice, strings.micUnsupported]
+    [settings.speechRate]
   );
 
   const speakMessage = useCallback(
@@ -1121,6 +1120,9 @@ export default function App() {
     if (msgs.length === 0) return;
 
     stopSpeech();
+    if (settings.autoSpeak) {
+      unlockMobileAudio();
+    }
     const assistantMsgId = generateId();
     const placeholder: ChatMessage = {
       id: assistantMsgId,
@@ -1139,7 +1141,7 @@ export default function App() {
       )
     );
     await runChatStream(activeConversation.id, msgs, assistantMsgId);
-  }, [activeConversation, isBusy, runChatStream, stopSpeech]);
+  }, [activeConversation, isBusy, runChatStream, settings.autoSpeak, stopSpeech, unlockMobileAudio]);
 
   const handleEditImage = useCallback((message: ChatMessage) => {
     setMode('image');

@@ -67,12 +67,6 @@ export function isSupportedVoiceId(value: unknown): value is GeminiVoiceId {
   return typeof value === 'string' && ALLOWED_VOICE_SET.has(value);
 }
 
-export interface ServerVoiceEnv {
-  elevenLabsApiKey?: string | null;
-  elevenLabsVoiceId?: string | null;
-  geminiReplicatedVoiceId?: string | null;
-}
-
 export interface ResolvedServerVoice {
   requestedId: GeminiVoiceId;
   mode: 'prebuilt';
@@ -80,12 +74,9 @@ export interface ResolvedServerVoice {
 }
 
 /**
- * Always resolves to the standard Gemini AI voice (never cloned/missing-key errors).
+ * Always resolves to the standard Gemini AI voice.
  */
-export function resolveServerVoice(
-  requested: unknown,
-  _env: ServerVoiceEnv | string | null = {}
-): ResolvedServerVoice {
+export function resolveServerVoice(requested: unknown): ResolvedServerVoice {
   const safeRequested: GeminiVoiceId = isSupportedVoiceId(requested)
     ? requested
     : DEFAULT_GEMINI_VOICE;

@@ -76,10 +76,15 @@ export function VoiceModeOverlay({
   const speakerMutedRef = useRef(false);
   const statusRef = useRef<LiveStatus>('listening');
   const historyRef = useRef<ChatMessage[]>(history);
+  const onSyncVoiceTurnRef = useRef(onSyncVoiceTurn);
   const startTurnCaptureRef = useRef<(() => void) | null>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
+  const submitVoiceTurnRef = useRef<
+    (payload: { audioBase64?: string; mimeType?: string; text?: string }) => Promise<void>
+  >(async () => {});
 
   historyRef.current = history;
+  onSyncVoiceTurnRef.current = onSyncVoiceTurn;
 
   useEffect(() => {
     micMutedRef.current = isMicMuted;
@@ -263,7 +268,7 @@ export function VoiceModeOverlay({
         if (data.userTranscript) setUserTranscript(data.userTranscript);
         if (data.assistantText) setAssistantTranscript(data.assistantText);
         if (data.userTranscript && data.assistantText) {
-          onSyncVoiceTurn(data.userTranscript, data.assistantText);
+          onSyncVoiceTurnRef.current(data.userTranscript, data.assistantText);
         }
 
         if (!res.ok || !data.assistantText) {
@@ -327,7 +332,6 @@ export function VoiceModeOverlay({
       finishSpeakingTurn,
       language,
       memoryContext,
-      onSyncVoiceTurn,
       sharedAudioElRef,
       speakFallbackWithBrowser,
       speechRate,
@@ -336,9 +340,14 @@ export function VoiceModeOverlay({
     ]
   );
 
+  submitVoiceTurnRef.current = submitVoiceTurn;
+
+  const teardownRef = useRef(teardown);
+  teardownRef.current = teardown;
+
   useEffect(() => {
     if (!isActive) {
-      teardown();
+      teardownRef.current();
       return;
     }
 
@@ -429,7 +438,7 @@ export function VoiceModeOverlay({
             });
             const commaIdx = dataUrl.indexOf(',');
             const audioBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
-            await submitVoiceTurn({
+            await submitVoiceTurnRef.current({
               audioBase64,
               mimeType: (recorder.mimeType || 'audio/webm').split(';')[0],
             });
@@ -486,14 +495,23 @@ export function VoiceModeOverlay({
 
     return () => {
       cancelled = true;
-      teardown();
+      teardownRef.current();
     };
-  }, [isActive, submitVoiceTurn, teardown]);
+  }, [isActive]);
 
   const handleTypedSubmit = (e: FormEvent) => {
     e.preventDefault();
     const text = typedInput.trim();
     if (!text) return;
+
+    if (sharedAudioElRef.current && sharedAudioElRef.current.paused) {
+      try {
+        sharedAudioElRef.current.muted = true;
+        sharedAudioElRef.current.play().catch(() => {});
+      } catch {
+        // ignore
+      }
+    }
 
     setUserTranscript(text);
     setTypedInput('');

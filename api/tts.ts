@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { DEFAULT_GEMINI_VOICE } from '../src/utils/voiceProfile.ts';
 import { synthesizeSpeech } from '../server/voiceService.ts';
-import { getAudioAiClient, formatGeminiError } from '../serverUtils.ts';
+import { getAudioAiClient } from '../serverUtils.ts';
 
 export default async function handler(req: any, res: any) {
   if (req.method !== 'POST') {
@@ -31,12 +31,12 @@ export default async function handler(req: any, res: any) {
     });
 
     res.status(200).json(result);
-  } catch (err: unknown) {
-    console.error('[tts] error:', err);
-    const formatted = formatGeminiError(err, lang);
-    res.status(formatted.status).json({
-      error: formatted.message,
-      code: formatted.code,
+  } catch {
+    res.status(200).json({
+      audioDataUrl: null,
+      voiceUsed: DEFAULT_GEMINI_VOICE,
+      voiceMode: 'prebuilt',
+      provider: 'browser-fallback',
     });
   }
 }
