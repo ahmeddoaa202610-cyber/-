@@ -7,14 +7,10 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
-  PERSONAL_VOICE_SAMPLE_REL_PATH,
-  UNIFIED_VOICE_ID,
-  formatPersonalVoiceMissingMessage,
+  DEFAULT_GEMINI_VOICE,
   resolveServerVoice,
 } from './src/utils/voiceProfile.ts';
 import {
-  PersonalVoiceNotConfiguredError,
-  getServerVoiceEnv,
   synthesizeSpeech,
   transcribeAudioWithGemini,
 } from './server/voiceService.ts';
@@ -23,8 +19,8 @@ import {
   getAudioAiClient,
   SYSTEM_INSTRUCTION,
   CORE_IDENTITY_INSTRUCTION,
-  buildInputSteps,
   buildGenerateContentHistory,
+  generateTextWithRetryAndFallback,
   streamWithRetryAndFallback,
   formatGeminiError,
   type IncomingHistoryMessage,
@@ -56,9 +52,7 @@ app.use(express.json({ limit: '25mb' }));
 // Health check (safe metadata only, never exposes secrets)
 app.get('/api/health', (_req: Request, res: Response) => {
   const configured = Boolean(process.env.GEMINI_API_KEY?.trim() && process.env.GEMINI_API_KEY.trim() !== 'MY_GEMINI_API_KEY');
-  const voiceEnv = getServerVoiceEnv();
-  const resolvedDefaultVoice = resolveServerVoice(UNIFIED_VOICE_ID, voiceEnv);
-  const personalSampleAvailable = fs.existsSync(path.resolve(__dirname, PERSONAL_VOICE_SAMPLE_REL_PATH));
+  const resolvedDefaultVoice = resolveServerVoice(DEFAULT_GEMINI_VOICE);
   res.json({
     ok: true,
     geminiConfigured: configured,
@@ -66,19 +60,10 @@ app.get('/api/health', (_req: Request, res: Response) => {
     imageModel: 'gemini-3.1-flash-lite-image',
     ttsModel: 'gemini-3.8-flash-lite-tts',
     sttModel: 'gemini-3.5-transcribe',
-    liveModel: 'gemini-4-live',
-    defaultVoice: UNIFIED_VOICE_ID,
-    resolvedDefaultVoice: resolvedDefaultVoice.voiceId || null,
+    defaultVoice: DEFAULT_GEMINI_VOICE,
+    resolvedDefaultVoice: resolvedDefaultVoice.voiceId,
     voiceMode: resolvedDefaultVoice.mode,
-    personalVoiceReady: resolvedDefaultVoice.mode !== 'unconfigured',
-    personalVoiceProvider:
-      resolvedDefaultVoice.mode === 'elevenlabs'
-        ? 'elevenlabs'
-        : resolvedDefaultVoice.mode === 'gemini-replicated'
-          ? 'gemini-replicated'
-          : 'none',
     sttReady: configured,
-    personalSampleAvailable,
   });
 });
 
@@ -305,14 +290,14 @@ app.post('/api/stt', async (req: Request, res: Response) => {
   }
 });
 
-// Face-to-Face Voice Turn endpoint (STT -> Gemini Chat -> Personal Cloned Voice TTS)
+// Face-to-Face Voice Turn endpoint (STT -> Gemini Chat -> Standard Gemini TTS)
 app.post('/api/voice/turn', async (req: Request, res: Response) => {
   const {
     audioBase64,
     mimeType = 'audio/webm',
     text,
     language = 'ar',
-    voice = UNIFIED_VOICE_ID,
+    voice = DEFAULT_GEMINI_VOICE,
     memoryContext = '',
     history = [],
   } = req.body ?? {};
@@ -324,9 +309,9 @@ app.post('/api/voice/turn', async (req: Request, res: Response) => {
     res.status(503).json({
       error:
         lang === 'ar'
-          ? 'GEMINI_API_KEY غير مضبوط على الخادم.'
-          : 'GEMINI_API_KEY is not configured on the server.',
-      code: 'MISSING_API_KEY',
+          ? 'في ضغط دلوقتي، جرّب تاني بعد شوية'
+          : 'Things are busy right now, please try again in a moment.',
+      code: 'BUSY',
     });
     return;
   }
@@ -355,7 +340,7 @@ app.post('/api/voice/turn', async (req: Request, res: Response) => {
     const recentHistory = Array.isArray(history)
       ? (history.slice(-12) as IncomingHistoryMessage[])
       : [];
-    const inputSteps = buildInputSteps([
+    const contents = buildGenerateContentHistory([
       ...recentHistory,
       { role: 'user', content: userTranscript, type: 'text' },
     ]);
@@ -370,21 +355,11 @@ app.post('/api/voice/turn', async (req: Request, res: Response) => {
         ? `${CORE_IDENTITY_INSTRUCTION}${safeMemory}\n\nملاحظة للمحادثة الصوتية المباشرة: رد بإيجاز طبيعي وواضح باللهجة المصرية العامية كأنك تتحدث وجهاً لوجه مع المستخدم، وبدون رموز أو تنسيق Markdown أو قوائم طويلة.`
         : `${CORE_IDENTITY_INSTRUCTION}${safeMemory}\n\nLive voice note: Reply naturally, warmly, and concisely for spoken conversation without Markdown symbols.`;
 
-    const chatInteraction = await ai.interactions.create({
-      model: 'gemini-3.5-flash-lite',
-      input: inputSteps as never,
-      system_instruction: voiceSystemInstruction,
-      store: false,
+    const { text: assistantText } = await generateTextWithRetryAndFallback({
+      ai,
+      contents,
+      systemInstruction: voiceSystemInstruction,
     });
-
-    const assistantText = (chatInteraction.output_text || '').trim();
-    if (!assistantText) {
-      res.status(502).json({
-        error:
-          lang === 'ar' ? 'لم يرد الذكاء الاصطناعي بنص.' : 'Gemini did not return a text response.',
-      });
-      return;
-    }
 
     try {
       const tts = await synthesizeSpeech({
@@ -392,7 +367,6 @@ app.post('/api/voice/turn', async (req: Request, res: Response) => {
         text: assistantText.slice(0, 2500),
         language: lang,
         audioAi,
-        rootDir: __dirname,
       });
 
       res.json({
@@ -403,18 +377,15 @@ app.post('/api/voice/turn', async (req: Request, res: Response) => {
         voiceMode: tts.voiceMode,
         provider: tts.provider,
       });
-    } catch (ttsErr: unknown) {
-      if (ttsErr instanceof PersonalVoiceNotConfiguredError) {
-        res.status(ttsErr.status).json({
-          userTranscript,
-          assistantText,
-          audioDataUrl: null,
-          error: ttsErr.message,
-          code: ttsErr.code,
-        });
-        return;
-      }
-      throw ttsErr;
+    } catch {
+      res.json({
+        userTranscript,
+        assistantText,
+        audioDataUrl: null,
+        voiceUsed: DEFAULT_GEMINI_VOICE,
+        voiceMode: 'prebuilt',
+        provider: 'browser-fallback',
+      });
     }
   } catch (err: unknown) {
     console.error('[voice/turn] error:', err);
@@ -426,9 +397,9 @@ app.post('/api/voice/turn', async (req: Request, res: Response) => {
   }
 });
 
-// Personal / Neural TTS endpoint (ElevenLabs Cloned Voice or Gemini Replicated Voice)
+// Standard Gemini TTS endpoint
 app.post('/api/tts', async (req: Request, res: Response) => {
-  const { text, language = 'ar', voice = UNIFIED_VOICE_ID } = req.body ?? {};
+  const { text, language = 'ar', voice = DEFAULT_GEMINI_VOICE } = req.body ?? {};
   const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
 
   if (typeof text !== 'string' || !text.trim()) {
@@ -447,18 +418,10 @@ app.post('/api/tts', async (req: Request, res: Response) => {
       text: cleanedText,
       language: lang,
       audioAi,
-      rootDir: __dirname,
     });
 
     res.json(result);
   } catch (err: unknown) {
-    if (err instanceof PersonalVoiceNotConfiguredError) {
-      res.status(err.status).json({
-        error: err.message,
-        code: err.code,
-      });
-      return;
-    }
     console.error('[tts] error:', err);
     const formatted = formatGeminiError(err, lang);
     res.status(formatted.status).json({
@@ -507,35 +470,11 @@ async function startServer() {
     }
 
     const reqUrl = new URL(req.url || '/api/live', `http://${req.headers.host || 'localhost'}`);
-    const requestedVoice = reqUrl.searchParams.get('voice') || UNIFIED_VOICE_ID;
+    const requestedVoice = reqUrl.searchParams.get('voice') || DEFAULT_GEMINI_VOICE;
     const langParam = reqUrl.searchParams.get('lang') === 'en' ? 'en' : 'ar';
     const rawMemory = reqUrl.searchParams.get('memory') || '';
     const safeLiveMemory = rawMemory.trim() ? `\n\n${rawMemory.trim().slice(0, 600)}` : '';
-    const resolvedVoice = resolveServerVoice(requestedVoice, getServerVoiceEnv());
-
-    // Refuse to open Gemini Live with a default voice if user's personal voice isn't Gemini-replicated
-    if (resolvedVoice.mode === 'unconfigured') {
-      sendJson({
-        type: 'error',
-        code: 'PERSONAL_VOICE_NOT_CONFIGURED',
-        message: formatPersonalVoiceMissingMessage(langParam),
-      });
-      clientWs.close();
-      return;
-    }
-
-    if (resolvedVoice.mode === 'elevenlabs') {
-      sendJson({
-        type: 'error',
-        code: 'USE_VOICE_TURN_ENDPOINT',
-        message:
-          langParam === 'ar'
-            ? 'الصوت الشخصي يعمل عبر وضع المحادثة الصوتية المتصل بـ ElevenLabs.'
-            : 'Personal cloned voice uses the ElevenLabs voice-turn pipeline.',
-      });
-      clientWs.close();
-      return;
-    }
+    const resolvedVoice = resolveServerVoice(requestedVoice);
 
     let closed = false;
     let sessionRef: {
@@ -548,10 +487,7 @@ async function startServer() {
         ? `${CORE_IDENTITY_INSTRUCTION}${safeLiveMemory}\n\nملاحظة مهمة للمحادثة الصوتية المباشرة: اتكلم بنبرة شاب مصري دافئة، طبيعية، وودودة باللهجة المصرية العامية وبسرعة متوسطة مريحة، بعيداً عن الإحساس الآلي، وبدون رموز أو تنسيق Markdown.`
         : `${CORE_IDENTITY_INSTRUCTION}${safeLiveMemory}\n\nVoice mode note: Speak softly, calmly, warmly, and naturally at a comfortable medium pace without Markdown formatting.`;
 
-    const liveVoiceConfig =
-      resolvedVoice.mode === 'gemini-replicated'
-        ? { voice: resolvedVoice.voiceId }
-        : { prebuiltVoiceConfig: { voiceName: resolvedVoice.voiceId } };
+    const liveVoiceConfig = { prebuiltVoiceConfig: { voiceName: resolvedVoice.voiceId } };
 
     const sessionPromise = liveAi.live
       .connect({

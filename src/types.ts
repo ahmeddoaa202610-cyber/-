@@ -4,7 +4,6 @@ export type ComposerMode = 'chat' | 'image';
 export type ImageAspectRatio = '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
 export type VoiceEngine = 'browser' | 'gemini';
 export type GeminiVoiceId =
-  | 'ahmed-personal'
   | 'ar-eg-concierge-1'
   | 'ar-eg-techagent-12'
   | 'ar-eg-concierge-4'
@@ -58,6 +57,7 @@ export interface AppSettings {
   voiceEngine: VoiceEngine;
   geminiVoice: GeminiVoiceId;
   voiceProfileV2?: boolean;
+  voiceProfileV3?: boolean;
   displayName: string;
   email: string;
   customInstruction: string;

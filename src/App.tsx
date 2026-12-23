@@ -45,11 +45,9 @@ import {
 } from './utils/memory';
 import {
   SILENT_WAV_DATA_URI,
-  UNIFIED_VOICE_ID,
-  formatPersonalVoiceMissingMessage,
   migrateVoiceSettings,
 } from './utils/voiceProfile';
-import { BrandLogo } from './components/BrandLogo';
+import { AhmedAvatar, BrandLogo, preloadCoreBrandAssets } from './components/BrandLogo';
 import { Composer } from './components/Composer';
 import { MessageItem, type SpeechStatus } from './components/MessageItem';
 import { SettingsModal } from './components/SettingsModal';
@@ -128,17 +126,16 @@ export default function App() {
   const [isRecording, setIsRecording] = useState(false);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const [speechStatus, setSpeechStatus] = useState<SpeechStatus>('idle');
-  const [personalVoiceReady, setPersonalVoiceReady] = useState(false);
-  const [personalVoiceProvider, setPersonalVoiceProvider] = useState<
-    'elevenlabs' | 'gemini-replicated' | 'none'
-  >('none');
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordingStreamRef = useRef<MediaStream | null>(null);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLElement>(null);
+  const shouldAutoScrollRef = useRef(true);
+  const scrollRafRef = useRef<number | null>(null);
+  const prevMsgCountRef = useRef(0);
   const baseDictationRef = useRef('');
 
   const strings = useMemo(() => getStrings(settings.language), [settings.language]);
@@ -196,42 +193,57 @@ export default function App() {
 
   const welcomeSubtitle = strings.welcomeSubtitle;
 
-  // Persist current-session conversations safely (cleared again on full app reopen)
+  // Persist current-session conversations when idle so streaming ticks never stall the main thread
   useEffect(() => {
+    if (isBusy) return;
     try {
       const sanitized = sanitizeConversationsForStorage(conversations);
       localStorage.setItem(STORAGE_CONVS_KEY, JSON.stringify(sanitized));
     } catch {
       // Quota exceeded (e.g. many large base64 images) - keep running in memory
     }
-  }, [conversations]);
+  }, [conversations, isBusy]);
 
-  // Auto-scroll when messages update
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [activeConversation?.messages.length, isBusy]);
+  const handleChatScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    shouldAutoScrollRef.current = distFromBottom < 120;
+  }, []);
 
-  // Check server voice cloning capability on launch
+  const lastMessageContent =
+    activeConversation?.messages[activeConversation.messages.length - 1]?.content ?? '';
+  const activeMsgCount = activeConversation?.messages.length ?? 0;
+
+  // Jitter-free smart auto-scroll that respects manual user scrolling
   useEffect(() => {
-    let active = true;
-    fetch('/api/health')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!active || !data) return;
-        setPersonalVoiceReady(Boolean(data.personalVoiceReady));
-        if (
-          data.personalVoiceProvider === 'elevenlabs' ||
-          data.personalVoiceProvider === 'gemini-replicated'
-        ) {
-          setPersonalVoiceProvider(data.personalVoiceProvider);
-        } else {
-          setPersonalVoiceProvider('none');
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
+    const el = scrollContainerRef.current;
+    if (!el) {
+      prevMsgCountRef.current = activeMsgCount;
+      return;
+    }
+
+    if (activeMsgCount !== prevMsgCountRef.current) {
+      prevMsgCountRef.current = activeMsgCount;
+      shouldAutoScrollRef.current = true;
+    }
+
+    if (!shouldAutoScrollRef.current) return;
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current);
+    }
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const target = scrollContainerRef.current;
+      if (target && shouldAutoScrollRef.current) {
+        target.scrollTop = target.scrollHeight;
+      }
+    });
+  }, [activeMsgCount, lastMessageContent, isBusy]);
+
+  // Preload and pre-decode avatar & logo assets immediately at startup
+  useEffect(() => {
+    preloadCoreBrandAssets();
   }, []);
 
   // Stop any audio playback and mic streams on unmount
@@ -396,26 +408,7 @@ export default function App() {
           });
           const data = await res.json();
           if (!res.ok || !data.audioDataUrl) {
-            // NEVER substitute a default/prebuilt/browser voice when personal voice is requested
-            if (
-              settings.geminiVoice === UNIFIED_VOICE_ID ||
-              data.code === 'PERSONAL_VOICE_NOT_CONFIGURED'
-            ) {
-              setSpeakingMessageId(null);
-              setSpeechStatus('idle');
-              showNotice(
-                data.error || formatPersonalVoiceMissingMessage(settings.language)
-              );
-              return;
-            }
-            setSpeakingMessageId(null);
-            setSpeechStatus('idle');
-            showNotice(
-              data.error ||
-                (settings.language === 'ar'
-                  ? 'تعذّر توليد الصوت من الخادم حالياً.'
-                  : 'Could not generate speech audio from the server.')
-            );
+            speakWithBrowser(message.id, text);
             return;
           }
 
@@ -431,13 +424,7 @@ export default function App() {
             setSpeechStatus('idle');
           };
           audio.onerror = () => {
-            setSpeakingMessageId(null);
-            setSpeechStatus('idle');
-            showNotice(
-              settings.language === 'ar'
-                ? 'تعذّر تشغيل الملف الصوتي على هذا الجهاز.'
-                : 'Could not play the audio response on this device.'
-            );
+            speakWithBrowser(message.id, text);
           };
           try {
             await audio.play();
@@ -446,23 +433,11 @@ export default function App() {
             if (errName === 'NotAllowedError') {
               setSpeechStatus('paused');
             } else {
-              setSpeakingMessageId(null);
-              setSpeechStatus('idle');
-              showNotice(
-                settings.language === 'ar'
-                  ? 'تعذّر تشغيل الصوت تلقائياً؛ اضغط تشغيل للمحاولة مرة أخرى.'
-                  : 'Could not auto-play audio; tap play to retry.'
-              );
+              speakWithBrowser(message.id, text);
             }
           }
         } catch {
-          setSpeakingMessageId(null);
-          setSpeechStatus('idle');
-          showNotice(
-            settings.language === 'ar'
-              ? 'تعذّر الاتصال بخدمة الصوت على الخادم.'
-              : 'Failed to reach the voice service.'
-          );
+          speakWithBrowser(message.id, text);
         }
         return;
       }
@@ -471,10 +446,8 @@ export default function App() {
     },
     [
       settings.geminiVoice,
-      settings.language,
       settings.speechRate,
       settings.voiceEngine,
-      showNotice,
       speakWithBrowser,
       speakingMessageId,
       speechStatus,
@@ -864,10 +837,7 @@ export default function App() {
           settings.autoSpeak &&
           displayedText.trim() &&
           !hadError &&
-          !controller.signal.aborted &&
-          (settings.voiceEngine === 'browser' ||
-            settings.geminiVoice !== UNIFIED_VOICE_ID ||
-            personalVoiceReady)
+          !controller.signal.aborted
         ) {
           speakMessage({
             id: assistantMsgId,
@@ -906,12 +876,9 @@ export default function App() {
     },
     [
       memory,
-      personalVoiceReady,
       settings.autoSpeak,
       settings.customInstruction,
-      settings.geminiVoice,
       settings.language,
-      settings.voiceEngine,
       speakMessage,
       strings.busyRetryMessage,
     ]
@@ -1028,7 +995,7 @@ export default function App() {
         setIsRecording(false);
       }
       stopSpeech();
-      if (settings.autoSpeak && personalVoiceReady) {
+      if (settings.autoSpeak) {
         unlockMobileAudio();
       }
       setNotice(null);
@@ -1092,7 +1059,6 @@ export default function App() {
       stopSpeech,
       unlockMobileAudio,
       settings.autoSpeak,
-      personalVoiceReady,
     ]
   );
 
@@ -1405,9 +1371,12 @@ export default function App() {
             >
               <Equal className="h-5 w-5" />
             </button>
-            <h1 className="truncate text-base font-bold tracking-tight text-zinc-950 dark:text-white whitespace-nowrap">
-              {strings.brandName}
-            </h1>
+            <div className="flex min-w-0 items-center gap-2.5">
+              <AhmedAvatar size={36} alt={strings.brandName} />
+              <h1 className="truncate text-base font-bold tracking-tight text-zinc-950 dark:text-white whitespace-nowrap">
+                {strings.brandName}
+              </h1>
+            </div>
           </div>
 
           <div className="relative flex shrink-0 items-center rounded-full border border-zinc-200 bg-zinc-100 p-0.5 dark:border-zinc-800 dark:bg-[#1C1C22]" ref={headerMenuRef}>
@@ -1558,6 +1527,7 @@ export default function App() {
                 onToggleRecording={toggleRecording}
                 onOpenVoiceMode={() => {
                   stopSpeech();
+                  unlockMobileAudio();
                   setVoiceCallActive(true);
                   setVoiceModeVisible(true);
                 }}
@@ -1569,7 +1539,11 @@ export default function App() {
           </>
         ) : (
           <>
-            <main className="relative z-10 flex-1 overflow-y-auto">
+            <main
+              ref={scrollContainerRef}
+              onScroll={handleChatScroll}
+              className="chat-scroll-region relative z-10 flex-1 overflow-y-auto"
+            >
               <div className="mx-auto w-full max-w-3xl py-4">
                 {activeConversation.messages.map((msg) => (
                   <MessageItem
@@ -1587,7 +1561,7 @@ export default function App() {
                     isBusy={isBusy}
                   />
                 ))}
-                <div ref={messagesEndRef} className="h-4" />
+                <div className="h-4" />
               </div>
             </main>
 
@@ -1671,6 +1645,7 @@ export default function App() {
                 onToggleRecording={toggleRecording}
                 onOpenVoiceMode={() => {
                   stopSpeech();
+                  unlockMobileAudio();
                   setVoiceCallActive(true);
                   setVoiceModeVisible(true);
                 }}
@@ -1699,7 +1674,7 @@ export default function App() {
         strings={strings}
       />
 
-      {/* Real-Time Voice Mode (Face-to-Face with Personal Cloned Voice or Gemini Live) */}
+      {/* Voice Mode using standard Gemini AI voice with first-tap audio unlock */}
       <VoiceModeOverlay
         isActive={voiceCallActive}
         isVisible={voiceModeVisible}
@@ -1708,20 +1683,16 @@ export default function App() {
           setVoiceCallActive(false);
           setVoiceModeVisible(false);
         }}
-        onSendTextMessage={(text) => {
-          handleSubmit(text);
-        }}
         onSyncVoiceTurn={handleSyncVoiceTurn}
         onPickAttachment={() => {
           setVoiceModeVisible(false);
         }}
         language={settings.language}
         voice={settings.geminiVoice}
-        onVoiceChange={(geminiVoice) => updateSettings({ geminiVoice })}
+        speechRate={settings.speechRate}
         memoryContext={memoryContext}
-        personalVoiceReady={personalVoiceReady}
-        personalVoiceProvider={personalVoiceProvider}
         history={activeConversation?.messages ?? []}
+        sharedAudioElRef={audioElRef}
       />
     </div>
   );

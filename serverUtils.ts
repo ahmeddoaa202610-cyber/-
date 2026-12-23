@@ -300,6 +300,53 @@ export async function streamWithRetryAndFallback({
   throw lastError ?? new Error('ALL_MODELS_BUSY');
 }
 
+export async function generateTextWithRetryAndFallback({
+  ai,
+  contents,
+  systemInstruction,
+  delayFn = defaultDelay,
+  modelList = FREE_CHAT_MODELS,
+  primaryRetries = 2,
+}: {
+  ai: GoogleGenAI;
+  contents: GenerateContentTurn[];
+  systemInstruction: string;
+  delayFn?: (ms: number) => Promise<void>;
+  modelList?: readonly string[];
+  primaryRetries?: number;
+}): Promise<{ text: string; modelUsed: string }> {
+  let lastError: unknown = null;
+
+  for (let modelIdx = 0; modelIdx < modelList.length; modelIdx += 1) {
+    const model = modelList[modelIdx];
+    const maxAttempts = modelIdx === 0 ? 1 + primaryRetries : 2;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        const res = await ai.models.generateContent({
+          model,
+          contents,
+          config: { systemInstruction },
+        });
+        const text = (res.text || '').trim();
+        if (text) {
+          return { text, modelUsed: model };
+        }
+        throw new Error('EMPTY_TEXT_RESPONSE');
+      } catch (err) {
+        lastError = err;
+        if (isRetryableBusyError(err) && attempt < maxAttempts) {
+          await delayFn(attempt * 450);
+          continue;
+        }
+        break;
+      }
+    }
+  }
+
+  throw lastError ?? new Error('ALL_MODELS_BUSY');
+}
+
 export function formatGeminiError(err: unknown, language: 'ar' | 'en' = 'ar'): { status: number; message: string; code: string } {
   const raw = err instanceof Error ? err.message : String(err);
   const lower = raw.toLowerCase();

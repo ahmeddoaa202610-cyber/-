@@ -1,8 +1,12 @@
+import { useState } from 'react';
+
 interface BrandLogoProps {
   size?: number;
   className?: string;
   variant?: 'default' | 'splash';
 }
+
+export const APP_LOGO_URL = '/assets/logo.svg';
 
 /**
  * Custom geometric logo for Ahmed Abou El Nile AI:
@@ -41,10 +45,25 @@ export function BrandLogo({ size = 32, className = '', variant = 'default' }: Br
 }
 
 /**
- * Exact portrait photo attached by the user — never altered or regenerated.
+ * Compressed project-bundled portrait photo of Ahmed Abou El Nile (served from /assets/).
+ * Preserves the exact original photo framing without redrawing or distorting features.
  */
-export const AHMED_AVATAR_URL =
-  '/assets/aistudio/file_000000004f7482109dcf8961adb654ed_73190b89.png';
+export const AHMED_AVATAR_URL = '/assets/ahmed-avatar.webp';
+
+let assetsPreloaded = false;
+export function preloadCoreBrandAssets(): void {
+  if (assetsPreloaded || typeof window === 'undefined') return;
+  assetsPreloaded = true;
+
+  for (const src of [AHMED_AVATAR_URL, APP_LOGO_URL]) {
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = src;
+    if (typeof img.decode === 'function') {
+      img.decode().catch(() => {});
+    }
+  }
+}
 
 interface AhmedAvatarProps {
   size?: number;
@@ -53,20 +72,38 @@ interface AhmedAvatarProps {
 }
 
 export function AhmedAvatar({
-  size = 32,
+  size = 34,
   className = '',
   alt = 'أحمد أبو النيل',
 }: AhmedAvatarProps) {
+  const [failed, setFailed] = useState(false);
+
+  if (failed) {
+    return (
+      <span
+        aria-label={alt}
+        style={{ width: size, height: size }}
+        className={`flex shrink-0 items-center justify-center rounded-full bg-zinc-800 text-xs font-bold text-white ring-1 ring-zinc-700 ${className}`}
+      >
+        أ
+      </span>
+    );
+  }
+
   return (
     <img
       src={AHMED_AVATAR_URL}
       alt={alt}
       width={size}
       height={size}
+      loading="eager"
+      decoding="sync"
+      fetchPriority="high"
+      draggable={false}
       referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
       style={{ width: size, height: size }}
-      className={`shrink-0 rounded-full object-cover object-[50%_38%] ring-1 ring-zinc-300/80 dark:ring-zinc-700/80 ${className}`}
+      className={`shrink-0 select-none rounded-full object-cover object-[35%_22%] ring-1 ring-zinc-300/80 dark:ring-zinc-700/80 ${className}`}
     />
   );
 }
-

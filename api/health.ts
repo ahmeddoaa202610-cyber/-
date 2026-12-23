@@ -1,22 +1,11 @@
 import 'dotenv/config';
-import fs from 'fs';
-import path from 'path';
-import {
-  PERSONAL_VOICE_SAMPLE_REL_PATH,
-  UNIFIED_VOICE_ID,
-  resolveServerVoice,
-} from '../src/utils/voiceProfile.ts';
-import { getServerVoiceEnv } from '../server/voiceService.ts';
+import { DEFAULT_GEMINI_VOICE, resolveServerVoice } from '../src/utils/voiceProfile.ts';
 
-export default function handler(req: any, res: any) {
+export default function handler(_req: any, res: any) {
   const configured = Boolean(
     process.env.GEMINI_API_KEY?.trim() && process.env.GEMINI_API_KEY.trim() !== 'MY_GEMINI_API_KEY'
   );
-  const voiceEnv = getServerVoiceEnv();
-  const resolvedDefaultVoice = resolveServerVoice(UNIFIED_VOICE_ID, voiceEnv);
-  const personalSampleAvailable = fs.existsSync(
-    path.resolve(process.cwd(), PERSONAL_VOICE_SAMPLE_REL_PATH)
-  );
+  const resolvedDefaultVoice = resolveServerVoice(DEFAULT_GEMINI_VOICE);
 
   res.setHeader('Content-Type', 'application/json');
   res.status(200).json({
@@ -26,18 +15,9 @@ export default function handler(req: any, res: any) {
     imageModel: 'gemini-3.1-flash-lite-image',
     ttsModel: 'gemini-3.8-flash-lite-tts',
     sttModel: 'gemini-3.5-transcribe',
-    liveModel: 'gemini-4-live',
-    defaultVoice: UNIFIED_VOICE_ID,
-    resolvedDefaultVoice: resolvedDefaultVoice.voiceId || null,
+    defaultVoice: DEFAULT_GEMINI_VOICE,
+    resolvedDefaultVoice: resolvedDefaultVoice.voiceId,
     voiceMode: resolvedDefaultVoice.mode,
-    personalVoiceReady: resolvedDefaultVoice.mode !== 'unconfigured',
-    personalVoiceProvider:
-      resolvedDefaultVoice.mode === 'elevenlabs'
-        ? 'elevenlabs'
-        : resolvedDefaultVoice.mode === 'gemini-replicated'
-          ? 'gemini-replicated'
-          : 'none',
     sttReady: configured,
-    personalSampleAvailable,
   });
 }

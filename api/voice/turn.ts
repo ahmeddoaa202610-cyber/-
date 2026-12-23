@@ -1,18 +1,15 @@
 import 'dotenv/config';
-import {
-  UNIFIED_VOICE_ID,
-} from '../../src/utils/voiceProfile.ts';
+import { DEFAULT_GEMINI_VOICE } from '../../src/utils/voiceProfile.ts';
 import {
   synthesizeSpeech,
-  getServerVoiceEnv,
-  PersonalVoiceNotConfiguredError,
   transcribeAudioWithGemini,
 } from '../../server/voiceService.ts';
 import {
   getAiClient,
   getAudioAiClient,
   CORE_IDENTITY_INSTRUCTION,
-  buildInputSteps,
+  buildGenerateContentHistory,
+  generateTextWithRetryAndFallback,
   formatGeminiError,
   type IncomingHistoryMessage,
 } from '../../serverUtils.ts';
@@ -28,7 +25,7 @@ export default async function handler(req: any, res: any) {
     mimeType = 'audio/webm',
     text,
     language = 'ar',
-    voice = UNIFIED_VOICE_ID,
+    voice = DEFAULT_GEMINI_VOICE,
     memoryContext = '',
     history = [],
   } = req.body ?? {};
@@ -40,14 +37,12 @@ export default async function handler(req: any, res: any) {
     res.status(503).json({
       error:
         lang === 'ar'
-          ? 'GEMINI_API_KEY غير مضبوط على الخادم.'
-          : 'GEMINI_API_KEY is not configured on the server.',
-      code: 'MISSING_API_KEY',
+          ? 'في ضغط دلوقتي، جرّب تاني بعد شوية'
+          : 'Things are busy right now, please try again in a moment.',
+      code: 'BUSY',
     });
     return;
   }
-
-  const rootDir = process.cwd();
 
   try {
     let userTranscript = typeof text === 'string' ? text.trim() : '';
@@ -73,7 +68,7 @@ export default async function handler(req: any, res: any) {
     const recentHistory = Array.isArray(history)
       ? (history.slice(-12) as IncomingHistoryMessage[])
       : [];
-    const inputSteps = buildInputSteps([
+    const contents = buildGenerateContentHistory([
       ...recentHistory,
       { role: 'user', content: userTranscript, type: 'text' },
     ]);
@@ -88,21 +83,11 @@ export default async function handler(req: any, res: any) {
         ? `${CORE_IDENTITY_INSTRUCTION}${safeMemory}\n\nملاحظة للمحادثة الصوتية المباشرة: رد بإيجاز طبيعي وواضح باللهجة المصرية العامية كأنك تتحدث وجهاً لوجه مع المستخدم، وبدون رموز أو تنسيق Markdown أو قوائم طويلة.`
         : `${CORE_IDENTITY_INSTRUCTION}${safeMemory}\n\nLive voice note: Reply naturally, warmly, and concisely for spoken conversation without Markdown symbols.`;
 
-    const chatInteraction = await ai.interactions.create({
-      model: 'gemini-3.5-flash-lite',
-      input: inputSteps as never,
-      system_instruction: voiceSystemInstruction,
-      store: false,
+    const { text: assistantText } = await generateTextWithRetryAndFallback({
+      ai,
+      contents,
+      systemInstruction: voiceSystemInstruction,
     });
-
-    const assistantText = (chatInteraction.output_text || '').trim();
-    if (!assistantText) {
-      res.status(502).json({
-        error:
-          lang === 'ar' ? 'لم يرد الذكاء الاصطناعي بنص.' : 'Gemini did not return a text response.',
-      });
-      return;
-    }
 
     try {
       const tts = await synthesizeSpeech({
@@ -110,7 +95,6 @@ export default async function handler(req: any, res: any) {
         text: assistantText.slice(0, 2500),
         language: lang,
         audioAi,
-        rootDir,
       });
 
       res.status(200).json({
@@ -121,18 +105,16 @@ export default async function handler(req: any, res: any) {
         voiceMode: tts.voiceMode,
         provider: tts.provider,
       });
-    } catch (ttsErr: unknown) {
-      if (ttsErr instanceof PersonalVoiceNotConfiguredError) {
-        res.status(ttsErr.status).json({
-          userTranscript,
-          assistantText,
-          audioDataUrl: null,
-          error: ttsErr.message,
-          code: ttsErr.code,
-        });
-        return;
-      }
-      throw ttsErr;
+    } catch {
+      // Return assistant text cleanly so client can speak it via fallback without showing any voice error
+      res.status(200).json({
+        userTranscript,
+        assistantText,
+        audioDataUrl: null,
+        voiceUsed: DEFAULT_GEMINI_VOICE,
+        voiceMode: 'prebuilt',
+        provider: 'browser-fallback',
+      });
     }
   } catch (err: unknown) {
     console.error('[voice/turn] error:', err);

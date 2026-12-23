@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { parseMarkdownBlocks, tokenizeInline } from '../utils/markdown';
 import { isSafeUrl } from '../utils/chatLogic';
@@ -10,7 +10,15 @@ interface MarkdownRendererProps {
   isStreaming?: boolean;
 }
 
-function CodeBlock({ language, code, strings }: { language: string; code: string; strings: UiStrings }) {
+const CodeBlock = memo(function CodeBlock({
+  language,
+  code,
+  strings,
+}: {
+  language: string;
+  code: string;
+  strings: UiStrings;
+}) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
@@ -45,7 +53,7 @@ function CodeBlock({ language, code, strings }: { language: string; code: string
       </pre>
     </div>
   );
-}
+});
 
 function InlineText({ text }: { text: string }) {
   const tokens = tokenizeInline(text);
@@ -99,7 +107,10 @@ function InlineText({ text }: { text: string }) {
   );
 }
 
-export function MarkdownRenderer({ content, strings }: MarkdownRendererProps) {
+export const MarkdownRenderer = memo(function MarkdownRenderer({
+  content,
+  strings,
+}: MarkdownRendererProps) {
   const blocks = parseMarkdownBlocks(content);
 
   return (
@@ -210,4 +221,4 @@ export function MarkdownRenderer({ content, strings }: MarkdownRendererProps) {
       })}
     </div>
   );
-}
+});

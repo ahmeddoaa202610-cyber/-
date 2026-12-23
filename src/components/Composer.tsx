@@ -73,6 +73,12 @@ export function Composer({
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
+    if (!value) {
+      if (el.style.height !== '36px') {
+        el.style.height = '36px';
+      }
+      return;
+    }
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
   }, [value]);

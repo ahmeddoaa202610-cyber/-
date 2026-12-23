@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -37,7 +37,7 @@ interface MessageItemProps {
   isBusy: boolean;
 }
 
-export function MessageItem({
+export const MessageItem = memo(function MessageItem({
   message,
   strings,
   speechStatus,
@@ -437,4 +437,4 @@ export function MessageItem({
       </div>
     </article>
   );
-}
+});
