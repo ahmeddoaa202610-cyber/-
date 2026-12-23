@@ -47,9 +47,11 @@ import {
   SILENT_WAV_DATA_URI,
   migrateVoiceSettings,
 } from './utils/voiceProfile';
-import { AhmedAvatar, BrandLogo, preloadCoreBrandAssets } from './components/BrandLogo';
+import { AHMED_AVATAR_URL, BrandLogo, preloadCoreBrandAssets } from './components/BrandLogo';
 import { Composer } from './components/Composer';
 import { MessageItem, type SpeechStatus } from './components/MessageItem';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { VoiceModeOverlay } from './components/VoiceModeOverlay';
@@ -1362,9 +1364,9 @@ export default function App() {
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col bg-white dark:bg-black">
-        {/* Clean Header: Right (Circular Menu + Title), Left (Pill with New Chat + Three Dots) */}
-        <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-3 bg-white/95 px-3 backdrop-blur-md dark:bg-black/95 sm:px-5">
-          <div className="flex min-w-0 items-center gap-3">
+        {/* Clean Header: Right (Circular Menu + Title), Left (Install PWA + New Chat + Three Dots) */}
+        <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-2 bg-white/95 px-3 backdrop-blur-md dark:bg-black/95 sm:px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
@@ -1373,15 +1375,14 @@ export default function App() {
             >
               <Equal className="h-5 w-5" />
             </button>
-            <div className="flex min-w-0 items-center gap-2.5">
-              <AhmedAvatar size={36} alt={strings.brandName} />
-              <h1 className="truncate text-base font-bold tracking-tight text-zinc-950 dark:text-white whitespace-nowrap">
-                {strings.brandName}
-              </h1>
-            </div>
+            <h1 className="truncate text-base font-bold tracking-tight text-zinc-950 dark:text-white whitespace-nowrap">
+              {strings.brandName}
+            </h1>
           </div>
 
-          <div className="relative flex shrink-0 items-center rounded-full border border-zinc-200 bg-zinc-100 p-0.5 dark:border-zinc-800 dark:bg-[#1C1C22]" ref={headerMenuRef}>
+          <div className="flex shrink-0 items-center gap-2">
+            <PWAInstallButton language={settings.language} />
+            <div className="relative flex shrink-0 items-center rounded-full border border-zinc-200 bg-zinc-100 p-0.5 dark:border-zinc-800 dark:bg-[#1C1C22]" ref={headerMenuRef}>
             <button
               type="button"
               onClick={handleNewChat}
@@ -1433,11 +1434,27 @@ export default function App() {
                 </button>
               </div>
             )}
+            </div>
           </div>
         </header>
 
-        {/* Clean Chat Area (broken wallpaper and frame removed) */}
-        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-white dark:bg-black">
+        {/* Chat Area with Fixed Full-Area Background Photo + 60% Dark Scrim */}
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-black">
+          <div
+            aria-hidden="true"
+            data-testid="chat-background"
+            className="pointer-events-none absolute inset-0 z-0 overflow-hidden select-none"
+          >
+            <img
+              src={AHMED_AVATAR_URL}
+              alt=""
+              loading="eager"
+              decoding="sync"
+              fetchPriority="high"
+              className="h-full w-full object-cover object-[50%_20%]"
+            />
+            <div className="absolute inset-0 bg-black/60" />
+          </div>
 
           {/* Minimized Live Voice Call Bar (Return to Voice Mode or End Call) */}
           {voiceCallActive && !voiceModeVisible && (
@@ -1493,17 +1510,17 @@ export default function App() {
           <>
             <main className="relative z-10 flex-1 overflow-y-auto px-4 py-8">
               <div className="mx-auto flex w-full max-w-3xl flex-col items-center justify-center text-center min-h-full">
-                <h2 className="text-balance text-2xl font-bold tracking-tight text-zinc-950 drop-shadow-sm dark:text-white sm:text-3xl">
+                <h2 className="text-balance text-2xl font-bold tracking-tight text-white drop-shadow-sm sm:text-3xl">
                   {strings.welcomeTitle}
                 </h2>
-                <p className="mt-2.5 max-w-xl text-base leading-relaxed text-zinc-800 dark:text-zinc-200">
+                <p className="mt-2.5 max-w-xl text-base leading-relaxed text-zinc-200 drop-shadow-sm">
                   {welcomeSubtitle}
                 </p>
               </div>
             </main>
 
             <div
-              className="relative z-10 shrink-0 bg-white pt-1.5 dark:bg-black"
+              className="relative z-10 shrink-0 bg-transparent pt-1.5"
               style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
             >
               <Composer
@@ -1621,7 +1638,7 @@ export default function App() {
             )}
 
             <div
-              className="relative z-10 shrink-0 bg-white pt-1.5 dark:bg-black"
+              className="relative z-10 shrink-0 bg-transparent pt-1.5"
               style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
             >
               <Composer
@@ -1696,6 +1713,8 @@ export default function App() {
         history={activeConversation?.messages ?? []}
         sharedAudioElRef={audioElRef}
       />
+
+      <OfflineIndicator language={settings.language} />
     </div>
   );
 }

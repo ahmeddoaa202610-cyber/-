@@ -170,14 +170,14 @@ export const MessageItem = memo(function MessageItem({
         {/* Assistant error state: plain normal text + Retry button (no red box or technical details) */}
         {message.error ? (
           <div className="space-y-2.5">
-            <p className="text-[15px] leading-7 text-zinc-900 dark:text-zinc-100 whitespace-pre-wrap break-words">
+            <p className="text-[15px] leading-7 text-zinc-100 whitespace-pre-wrap break-words">
               {strings.busyRetryMessage}
             </p>
             {onRetry && !isBusy && (
               <button
                 type="button"
                 onClick={onRetry}
-                className="inline-flex items-center gap-1.5 rounded-full border border-zinc-300 px-3.5 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                className="inline-flex items-center gap-1.5 rounded-full border border-zinc-600/80 bg-black/40 px-3.5 py-1.5 text-xs font-medium text-zinc-100 transition-colors hover:bg-zinc-800/80"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 <span>{strings.retry}</span>
@@ -244,7 +244,7 @@ export const MessageItem = memo(function MessageItem({
           </div>
         ) : (
           /* Standard text / streaming Markdown message plain text without box or avatar */
-          <div className="text-[15px] leading-7 text-zinc-900 dark:text-zinc-100 break-words">
+          <div className="text-[15px] leading-7 text-zinc-100 break-words">
             {message.isStreaming && !message.content.trim() ? (
               <div className="py-1.5">
                 <span
@@ -267,17 +267,17 @@ export const MessageItem = memo(function MessageItem({
         {/* Action toolbar beneath every non-error assistant reply as small icons without box:
             1. Copy  2. Like  3. Dislike  4. Read Aloud  5. Share  6. More Options */}
         {!message.isStreaming && !message.error && message.content && message.type === 'text' && (
-          <div className="inline-flex flex-wrap items-center gap-1.5 pt-1 text-zinc-500 dark:text-zinc-400">
+          <div className="inline-flex flex-wrap items-center gap-1.5 pt-1 text-zinc-300">
             {/* 1. Copy */}
             <button
               type="button"
               onClick={() => handleCopy(false)}
               aria-label={copied ? strings.copied : strings.copy}
               title={copied ? strings.copied : strings.copy}
-              className="flex h-7 w-7 items-center justify-center transition-colors hover:text-zinc-900 dark:hover:text-zinc-100"
+              className="flex h-7 w-7 items-center justify-center transition-colors hover:text-white"
             >
               {copied ? (
-                <Check className="h-[15px] w-[15px] text-emerald-500 dark:text-emerald-400" />
+                <Check className="h-[15px] w-[15px] text-emerald-400" />
               ) : (
                 <Copy className="h-[15px] w-[15px]" />
               )}
@@ -377,7 +377,7 @@ export const MessageItem = memo(function MessageItem({
                 title={strings.moreOptions}
                 aria-expanded={menuOpen}
                 aria-haspopup="menu"
-              className="flex h-7 w-7 items-center justify-center transition-colors hover:text-zinc-900 dark:hover:text-zinc-100"
+                className="flex h-7 w-7 items-center justify-center transition-colors hover:text-white"
               >
                 <MoreVertical className="h-[15px] w-[15px]" />
               </button>

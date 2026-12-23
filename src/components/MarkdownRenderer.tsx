@@ -63,7 +63,7 @@ function InlineText({ text }: { text: string }) {
         switch (token.type) {
           case 'bold':
             return (
-              <strong key={idx} className="font-semibold text-zinc-950 dark:text-white">
+              <strong key={idx} className="font-semibold text-white">
                 {token.value}
               </strong>
             );
@@ -78,7 +78,7 @@ function InlineText({ text }: { text: string }) {
               <code
                 key={idx}
                 dir="ltr"
-                className="rounded-md bg-zinc-200/80 px-1.5 py-0.5 font-mono text-[0.875em] text-zinc-900 dark:bg-zinc-800 dark:text-emerald-300"
+                className="rounded-md bg-zinc-800/90 px-1.5 py-0.5 font-mono text-[0.875em] text-emerald-300"
               >
                 {token.value}
               </code>
@@ -93,7 +93,7 @@ function InlineText({ text }: { text: string }) {
                 href={token.href}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-emerald-600 underline decoration-emerald-600/40 underline-offset-4 transition-colors hover:text-emerald-500 dark:text-emerald-400"
+                className="text-emerald-400 underline decoration-emerald-400/40 underline-offset-4 transition-colors hover:text-emerald-300"
               >
                 {token.label}
               </a>
@@ -114,17 +114,17 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   const blocks = parseMarkdownBlocks(content);
 
   return (
-    <div className="space-y-3 text-[15px] leading-7 text-zinc-900 dark:text-zinc-100">
+    <div className="space-y-3 text-[15px] leading-7 text-zinc-100">
       {blocks.map((block, idx) => {
         switch (block.type) {
           case 'heading': {
             const Tag = block.level === 1 ? 'h2' : block.level === 2 ? 'h3' : 'h4';
             const sizeClass =
               block.level === 1
-                ? 'mt-5 text-xl font-bold text-zinc-950 dark:text-white animate-line-in'
+                ? 'mt-5 text-xl font-bold text-white animate-line-in'
                 : block.level === 2
-                  ? 'mt-4 text-lg font-semibold text-zinc-950 dark:text-white animate-line-in'
-                  : 'mt-3 text-base font-semibold text-zinc-900 dark:text-zinc-100 animate-line-in';
+                  ? 'mt-4 text-lg font-semibold text-white animate-line-in'
+                  : 'mt-3 text-base font-semibold text-zinc-100 animate-line-in';
             return (
               <Tag key={idx} className={sizeClass}>
                 <InlineText text={block.text} />
@@ -141,7 +141,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
             return (
               <blockquote
                 key={idx}
-                className="animate-line-in rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-3 text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-300"
+                className="animate-line-in rounded-xl border border-zinc-700/80 bg-zinc-900/75 px-4 py-3 text-zinc-200"
               >
                 <InlineText text={block.text} />
               </blockquote>
@@ -170,29 +170,29 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
             return (
               <div
                 key={idx}
-                className="my-3 overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800 animate-line-in"
+                className="my-3 overflow-x-auto rounded-xl border border-zinc-700/80 animate-line-in"
               >
                 <table className="w-full border-collapse text-sm">
-                  <thead className="bg-zinc-100 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                  <thead className="bg-zinc-900/90 text-zinc-100">
                     <tr>
                       {block.headers.map((head, hIdx) => (
                         <th
                           key={hIdx}
-                          className="border-b border-zinc-200 px-3.5 py-2.5 text-start font-semibold dark:border-zinc-800"
+                          className="border-b border-zinc-700/80 px-3.5 py-2.5 text-start font-semibold"
                         >
                           <InlineText text={head} />
                         </th>
                       ))}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                  <tbody className="divide-y divide-zinc-800">
                     {block.rows.map((row, rIdx) => (
                       <tr
                         key={rIdx}
-                        className="bg-white transition-colors hover:bg-zinc-50 dark:bg-zinc-950/60 dark:hover:bg-zinc-900/50"
+                        className="bg-zinc-950/75 transition-colors hover:bg-zinc-900/70"
                       >
                         {row.map((cell, cIdx) => (
-                          <td key={cIdx} className="px-3.5 py-2.5 text-zinc-700 dark:text-zinc-300">
+                          <td key={cIdx} className="px-3.5 py-2.5 text-zinc-200">
                             <InlineText text={cell} />
                           </td>
                         ))}
@@ -203,7 +203,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
               </div>
             );
           case 'hr':
-            return <hr key={idx} className="my-4 border-zinc-200 dark:border-zinc-800 animate-line-in" />;
+            return <hr key={idx} className="my-4 border-zinc-700/80 animate-line-in" />;
           case 'paragraph':
           default: {
             const lines = block.text.split('\n');
