@@ -1447,54 +1447,54 @@ export default function App() {
 
         {/* Main Viewport */}
         {isEmpty ? (
-          <main className="relative z-10 flex flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-8">
-            <div className="flex w-full max-w-3xl flex-col items-center text-center">
-              <BrandLogo size={52} className="mb-5 shadow-md" />
-              <h2 className="text-balance text-2xl font-bold tracking-tight text-zinc-950 drop-shadow-sm dark:text-white sm:text-3xl">
-                {strings.welcomeTitle}
-              </h2>
-              <p className="mt-2.5 max-w-xl text-base leading-relaxed text-zinc-800 dark:text-zinc-200">
-                {welcomeSubtitle}
-              </p>
-
-              {/* Composer positioned directly beneath the welcome message */}
-              <div className="mt-8 w-full text-start">
-                <Composer
-                  value={input}
-                  onChange={setInput}
-                  onSubmit={() => handleSubmit()}
-                  onStop={handleStopGenerating}
-                  isBusy={isBusy}
-                  mode={mode}
-                  onModeChange={(m) => {
-                    setMode(m);
-                    if (m === 'chat') setEditingImage(null);
-                  }}
-                  aspectRatio={aspectRatio}
-                  onAspectRatioChange={setAspectRatio}
-                  attachments={attachments}
-                  onAddFiles={handleAddFiles}
-                  onRemoveAttachment={(id) =>
-                    setAttachments((prev) => prev.filter((a) => a.id !== id))
-                  }
-                  onUploadImageToEdit={handleUploadImageToEdit}
-                  isRecording={isRecording}
-                  onToggleRecording={toggleRecording}
-                  onOpenVoiceMode={() => {
-                    stopSpeech();
-                    setVoiceCallActive(true);
-                    setVoiceModeVisible(true);
-                  }}
-                  editingImage={editingImage}
-                  onCancelEditImage={() => setEditingImage(null)}
-                  strings={strings}
-                  centered
-                />
+          <>
+            <main className="relative z-10 flex-1 overflow-y-auto px-4 py-8">
+              <div className="mx-auto flex w-full max-w-3xl flex-col items-center justify-center text-center min-h-full">
+                <h2 className="text-balance text-2xl font-bold tracking-tight text-zinc-950 drop-shadow-sm dark:text-white sm:text-3xl">
+                  {strings.welcomeTitle}
+                </h2>
+                <p className="mt-2.5 max-w-xl text-base leading-relaxed text-zinc-800 dark:text-zinc-200">
+                  {welcomeSubtitle}
+                </p>
               </div>
+            </main>
 
-
+            <div
+              className="relative z-10 shrink-0 bg-gradient-to-t from-white/80 via-white/35 to-transparent pt-1.5 dark:from-black/75 dark:via-black/30"
+              style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
+            >
+              <Composer
+                value={input}
+                onChange={setInput}
+                onSubmit={() => handleSubmit()}
+                onStop={handleStopGenerating}
+                isBusy={isBusy}
+                mode={mode}
+                onModeChange={(m) => {
+                  setMode(m);
+                  if (m === 'chat') setEditingImage(null);
+                }}
+                aspectRatio={aspectRatio}
+                onAspectRatioChange={setAspectRatio}
+                attachments={attachments}
+                onAddFiles={handleAddFiles}
+                onRemoveAttachment={(id) =>
+                  setAttachments((prev) => prev.filter((a) => a.id !== id))
+                }
+                onUploadImageToEdit={handleUploadImageToEdit}
+                isRecording={isRecording}
+                onToggleRecording={toggleRecording}
+                onOpenVoiceMode={() => {
+                  stopSpeech();
+                  setVoiceCallActive(true);
+                  setVoiceModeVisible(true);
+                }}
+                editingImage={editingImage}
+                onCancelEditImage={() => setEditingImage(null)}
+                strings={strings}
+              />
             </div>
-          </main>
+          </>
         ) : (
           <>
             <main className="relative z-10 flex-1 overflow-y-auto">
