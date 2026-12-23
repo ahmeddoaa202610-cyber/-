@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildGenerateContentHistory,
+  formatGeminiError,
+  isRetryableBusyError,
+  streamWithRetryAndFallback,
+} from './serverUtils.ts';
+
+test('isRetryableBusyError recognizes 503 and 429 overload errors', () => {
+  assert.equal(isRetryableBusyError({ status: 503 }), true);
+  assert.equal(isRetryableBusyError({ status: 429 }), true);
+  assert.equal(isRetryableBusyError(new Error('503 Service Unavailable')), true);
+  assert.equal(isRetryableBusyError(new Error('RESOURCE_EXHAUSTED quota exceeded')), true);
+  assert.equal(isRetryableBusyError(new Error('Invalid argument')), false);
+});
+
+test('buildGenerateContentHistory builds multi-turn user/model contents including attachments', () => {
+  const contents = buildGenerateContentHistory([
+    { role: 'user', content: 'أهلاً' },
+    { role: 'assistant', content: 'أهلاً بيك!' },
+    {
+      role: 'user',
+      content: 'شوف الملف ده',
+      attachments: [
+        { name: 'notes.txt', mimeType: 'text/plain', size: 12, data: '', kind: 'text', textContent: 'hello' } as never,
+      ],
+    },
+  ]);
+
+  assert.equal(contents.length, 3);
+  assert.equal(contents[0].role, 'user');
+  assert.equal(contents[1].role, 'model');
+  assert.equal(contents[2].role, 'user');
+  assert.equal(contents[2].parts.length, 2);
+});
+
+test('streamWithRetryAndFallback retries primary twice on 503/429 then falls back to next free model', async () => {
+  const calls: string[] = [];
+  const deltas: string[] = [];
+
+  const modelsApi = {
+    async generateContentStream({ model }: { model: string }) {
+      calls.push(model);
+      if (model === 'gemini-3.5-flash-lite') {
+        const err = new Error('503 Service Unavailable') as Error & { status?: number };
+        err.status = 503;
+        throw err;
+      }
+      if (model === 'gemini-helium') {
+        async function* gen() {
+          yield { text: 'السطر الأول\n' };
+          yield { text: 'السطر الثاني' };
+        }
+        return gen();
+      }
+      throw new Error('Unexpected model');
+    },
+  };
+
+  const result = await streamWithRetryAndFallback({
+    modelsApi,
+    contents: [{ role: 'user', parts: [{ text: 'مرحبا' }] }],
+    systemInstruction: 'test',
+    isClosed: () => false,
+    onDelta: (t) => deltas.push(t),
+    delayFn: async () => {},
+  });
+
+  // Primary tried 3 times (initial + 2 retries), then fell back to gemini-helium
+  assert.deepEqual(calls, [
+    'gemini-3.5-flash-lite',
+    'gemini-3.5-flash-lite',
+    'gemini-3.5-flash-lite',
+    'gemini-helium',
+  ]);
+  assert.equal(result.modelUsed, 'gemini-helium');
+  assert.deepEqual(deltas, ['السطر الأول\n', 'السطر الثاني']);
+});
+
+test('formatGeminiError hides raw JSON technical details on overload/error', () => {
+  const formatted = formatGeminiError(new Error('{"error":{"code":503,"message":"raw json trace"}}'), 'ar');
+  assert.equal(formatted.message, 'في ضغط دلوقتي، جرّب تاني بعد شوية');
+  assert.equal(formatted.message.includes('raw json'), false);
+});

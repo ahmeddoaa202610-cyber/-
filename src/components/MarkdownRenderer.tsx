@@ -99,22 +99,21 @@ function InlineText({ text }: { text: string }) {
   );
 }
 
-export function MarkdownRenderer({ content, strings, isStreaming = false }: MarkdownRendererProps) {
+export function MarkdownRenderer({ content, strings }: MarkdownRendererProps) {
   const blocks = parseMarkdownBlocks(content);
 
   return (
-    <div className="space-y-3 text-[15px] leading-7 text-zinc-800 dark:text-zinc-200">
+    <div className="space-y-3 text-[15px] leading-7 text-zinc-900 dark:text-zinc-100">
       {blocks.map((block, idx) => {
-        const isLast = idx === blocks.length - 1;
         switch (block.type) {
           case 'heading': {
             const Tag = block.level === 1 ? 'h2' : block.level === 2 ? 'h3' : 'h4';
             const sizeClass =
               block.level === 1
-                ? 'mt-5 text-xl font-bold text-zinc-950 dark:text-white'
+                ? 'mt-5 text-xl font-bold text-zinc-950 dark:text-white animate-line-in'
                 : block.level === 2
-                  ? 'mt-4 text-lg font-semibold text-zinc-950 dark:text-white'
-                  : 'mt-3 text-base font-semibold text-zinc-900 dark:text-zinc-100';
+                  ? 'mt-4 text-lg font-semibold text-zinc-950 dark:text-white animate-line-in'
+                  : 'mt-3 text-base font-semibold text-zinc-900 dark:text-zinc-100 animate-line-in';
             return (
               <Tag key={idx} className={sizeClass}>
                 <InlineText text={block.text} />
@@ -122,12 +121,16 @@ export function MarkdownRenderer({ content, strings, isStreaming = false }: Mark
             );
           }
           case 'code':
-            return <CodeBlock key={idx} language={block.language} code={block.code} strings={strings} />;
+            return (
+              <div key={idx} className="animate-line-in">
+                <CodeBlock language={block.language} code={block.code} strings={strings} />
+              </div>
+            );
           case 'blockquote':
             return (
               <blockquote
                 key={idx}
-                className="rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-3 text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-300"
+                className="animate-line-in rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-3 text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-300"
               >
                 <InlineText text={block.text} />
               </blockquote>
@@ -136,7 +139,7 @@ export function MarkdownRenderer({ content, strings, isStreaming = false }: Mark
             return (
               <ul key={idx} className="list-disc space-y-1.5 ps-6">
                 {block.items.map((item, i) => (
-                  <li key={i} className="leading-7">
+                  <li key={i} className="leading-7 animate-line-in">
                     <InlineText text={item} />
                   </li>
                 ))}
@@ -146,7 +149,7 @@ export function MarkdownRenderer({ content, strings, isStreaming = false }: Mark
             return (
               <ol key={idx} className="list-decimal space-y-1.5 ps-6">
                 {block.items.map((item, i) => (
-                  <li key={i} className="leading-7">
+                  <li key={i} className="leading-7 animate-line-in">
                     <InlineText text={item} />
                   </li>
                 ))}
@@ -156,7 +159,7 @@ export function MarkdownRenderer({ content, strings, isStreaming = false }: Mark
             return (
               <div
                 key={idx}
-                className="my-3 overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800"
+                className="my-3 overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800 animate-line-in"
               >
                 <table className="w-full border-collapse text-sm">
                   <thead className="bg-zinc-100 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
@@ -189,18 +192,22 @@ export function MarkdownRenderer({ content, strings, isStreaming = false }: Mark
               </div>
             );
           case 'hr':
-            return <hr key={idx} className="my-4 border-zinc-200 dark:border-zinc-800" />;
+            return <hr key={idx} className="my-4 border-zinc-200 dark:border-zinc-800 animate-line-in" />;
           case 'paragraph':
-          default:
+          default: {
+            const lines = block.text.split('\n');
             return (
-              <p key={idx} className="whitespace-pre-wrap break-words leading-7">
-                <InlineText text={block.text} />
-                {isStreaming && isLast && <span className="streaming-cursor" aria-hidden="true" />}
+              <p key={idx} className="space-y-0.5 break-words leading-7">
+                {lines.map((line, lIdx) => (
+                  <span key={lIdx} className="block animate-line-in">
+                    {line.length > 0 ? <InlineText text={line} /> : '\u00A0'}
+                  </span>
+                ))}
               </p>
             );
+          }
         }
       })}
-      {isStreaming && blocks.length === 0 && <span className="streaming-cursor" aria-hidden="true" />}
     </div>
   );
 }

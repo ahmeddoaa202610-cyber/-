@@ -174,3 +174,22 @@ export function formatFileSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+/**
+ * Extracts one line (or smooth phrase boundary) from a streaming text buffer
+ * so multi-line chunks appear gradually line-by-line instead of dumping all at once.
+ */
+export function takeNextStreamSlice(buffer: string): { slice: string; rest: string } {
+  if (!buffer) return { slice: '', rest: '' };
+  const nlIdx = buffer.indexOf('\n');
+  if (nlIdx !== -1) {
+    const end = nlIdx + 1;
+    return { slice: buffer.slice(0, end), rest: buffer.slice(end) };
+  }
+  if (buffer.length > 56) {
+    const spaceIdx = buffer.lastIndexOf(' ', 56);
+    const cut = spaceIdx > 16 ? spaceIdx + 1 : 48;
+    return { slice: buffer.slice(0, cut), rest: buffer.slice(cut) };
+  }
+  return { slice: buffer, rest: '' };
+}

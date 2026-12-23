@@ -9,6 +9,7 @@ import {
   isSafeUrl,
   renameConversation,
   stripMarkdownForSpeech,
+  takeNextStreamSlice,
 } from './chatLogic';
 import { parseMarkdownBlocks, tokenizeInline } from './markdown';
 
@@ -104,4 +105,18 @@ test('tokenizeInline extracts bold, code, italic, and link tokens', () => {
   assert.ok(tokens.some((t) => t.type === 'code' && t.value === 'code'));
   assert.ok(tokens.some((t) => t.type === 'link' && t.label === 'رابط'));
   assert.ok(tokens.some((t) => t.type === 'italic' && t.value === 'مائل'));
+});
+
+test('takeNextStreamSlice releases multi-line chunks one line at a time', () => {
+  const first = takeNextStreamSlice('السطر الأول\nالسطر الثاني\nالسطر الثالث');
+  assert.equal(first.slice, 'السطر الأول\n');
+  assert.equal(first.rest, 'السطر الثاني\nالسطر الثالث');
+
+  const second = takeNextStreamSlice(first.rest);
+  assert.equal(second.slice, 'السطر الثاني\n');
+  assert.equal(second.rest, 'السطر الثالث');
+
+  const third = takeNextStreamSlice(second.rest);
+  assert.equal(third.slice, 'السطر الثالث');
+  assert.equal(third.rest, '');
 });

@@ -53,7 +53,7 @@ test('deriveTopicFromMessage skips greetings and identity meta questions', () =>
   );
 });
 
-test('buildWelcomeBackSubtitle and buildMemoryPromptBlock reference saved name and last topic', () => {
+test('buildWelcomeBackSubtitle and buildMemoryPromptBlock exclude fabricated prior chat topics', () => {
   const mem = {
     userName: 'جنى',
     lastTopic: 'تعلم لغة Python للمبتدئين',
@@ -63,11 +63,10 @@ test('buildWelcomeBackSubtitle and buildMemoryPromptBlock reference saved name a
   };
   const welcome = buildWelcomeBackSubtitle(mem, 'ar');
   assert.ok(welcome?.includes('جنى'));
-  assert.ok(welcome?.includes('Python'));
 
   const promptBlock = buildMemoryPromptBlock(mem, 'ar');
   assert.ok(promptBlock.includes('جنى'));
-  assert.ok(promptBlock.includes('Python'));
+  assert.equal(promptBlock.includes('Python'), false);
   assert.ok(promptBlock.includes('الشرح المبسط'));
 
   assert.equal(sanitizeMemoryForServer({ ...mem, userName: 'password123' })?.userName, null);

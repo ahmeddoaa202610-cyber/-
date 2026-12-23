@@ -31,12 +31,12 @@ import {
   renameConversation,
   sanitizeConversationsForStorage,
   stripMarkdownForSpeech,
+  takeNextStreamSlice,
 } from './utils/chatLogic';
 import { getStrings } from './utils/i18n';
 import {
   EMPTY_MEMORY,
   buildMemoryPromptBlock,
-  buildWelcomeBackSubtitle,
   clearUserMemoryStorage,
   loadUserMemory,
   saveUserMemory,
@@ -188,16 +188,13 @@ export default function App() {
     };
   }, []);
 
-  // Derive prompt memory context & welcome-back greeting
+  // Derive prompt memory context (without claiming non-existent prior chat sessions)
   const memoryContext = useMemo(
     () => buildMemoryPromptBlock(memory, settings.language),
     [memory, settings.language]
   );
 
-  const welcomeSubtitle = useMemo(
-    () => buildWelcomeBackSubtitle(memory, settings.language) ?? strings.welcomeSubtitle,
-    [memory, settings.language, strings.welcomeSubtitle]
-  );
+  const welcomeSubtitle = strings.welcomeSubtitle;
 
   // Persist current-session conversations safely (cleared again on full app reopen)
   useEffect(() => {
@@ -752,8 +749,41 @@ export default function App() {
       abortControllerRef.current = controller;
       setIsBusy(true);
 
-      let accumulated = '';
+      let pendingBuffer = '';
+      let displayedText = '';
+      let streamFinished = false;
       let hadError = false;
+
+      const updateAssistantContent = (text: string, stillStreaming = true) => {
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id !== convId
+              ? c
+              : {
+                  ...c,
+                  updatedAt: Date.now(),
+                  messages: c.messages.map((m) =>
+                    m.id === assistantMsgId ? { ...m, content: text, isStreaming: stillStreaming } : m
+                  ),
+                }
+          )
+        );
+      };
+
+      const drainLoop = (async () => {
+        while (!controller.signal.aborted && !hadError) {
+          if (pendingBuffer.length > 0) {
+            const { slice, rest } = takeNextStreamSlice(pendingBuffer);
+            pendingBuffer = rest;
+            displayedText += slice;
+            updateAssistantContent(displayedText, true);
+            await new Promise<void>((resolve) => setTimeout(resolve, 45));
+            continue;
+          }
+          if (streamFinished) break;
+          await new Promise<void>((resolve) => setTimeout(resolve, 20));
+        }
+      })();
 
       try {
         const res = await fetch('/api/chat/stream', {
@@ -780,13 +810,14 @@ export default function App() {
         });
 
         if (!res.ok) {
-          const errBody = await res.json().catch(() => ({}));
-          throw new Error(errBody.error || `HTTP ${res.status}`);
+          hadError = true;
+          throw new Error('SERVER_BUSY');
         }
 
         const reader = res.body?.getReader();
         if (!reader) {
-          throw new Error('Streaming response unavailable.');
+          hadError = true;
+          throw new Error('STREAM_UNAVAILABLE');
         }
 
         const decoder = new TextDecoder();
@@ -814,44 +845,26 @@ export default function App() {
 
             const payload = JSON.parse(dataLine) as { text?: string; message?: string };
             if (eventName === 'delta' && payload.text) {
-              accumulated += payload.text;
-              setConversations((prev) =>
-                prev.map((c) =>
-                  c.id !== convId
-                    ? c
-                    : {
-                        ...c,
-                        updatedAt: Date.now(),
-                        messages: c.messages.map((m) =>
-                          m.id === assistantMsgId ? { ...m, content: accumulated } : m
-                        ),
-                      }
-                )
-              );
+              pendingBuffer += payload.text;
             } else if (eventName === 'error') {
               hadError = true;
-              throw new Error(payload.message || 'Streaming error');
+              throw new Error('STREAM_ERROR');
             }
           }
         }
 
-        setConversations((prev) =>
-          prev.map((c) =>
-            c.id !== convId
-              ? c
-              : {
-                  ...c,
-                  messages: c.messages.map((m) =>
-                    m.id === assistantMsgId ? { ...m, isStreaming: false, content: accumulated } : m
-                  ),
-                }
-          )
-        );
+        streamFinished = true;
+        await drainLoop;
+
+        if (!controller.signal.aborted && !hadError) {
+          updateAssistantContent(displayedText, false);
+        }
 
         if (
           settings.autoSpeak &&
-          accumulated.trim() &&
+          displayedText.trim() &&
           !hadError &&
+          !controller.signal.aborted &&
           (settings.voiceEngine === 'browser' ||
             settings.geminiVoice !== UNIFIED_VOICE_ID ||
             personalVoiceReady)
@@ -860,15 +873,15 @@ export default function App() {
             id: assistantMsgId,
             role: 'assistant',
             type: 'text',
-            content: accumulated,
+            content: displayedText,
             createdAt: Date.now(),
           });
         }
       } catch (err) {
+        streamFinished = true;
         if ((err as Error).name === 'AbortError') {
           return;
         }
-        const message = err instanceof Error ? err.message : String(err);
         setConversations((prev) =>
           prev.map((c) =>
             c.id !== convId
@@ -877,13 +890,14 @@ export default function App() {
                   ...c,
                   messages: c.messages.map((m) =>
                     m.id === assistantMsgId
-                      ? { ...m, isStreaming: false, error: true, content: message }
+                      ? { ...m, isStreaming: false, error: true, content: strings.busyRetryMessage }
                       : m
                   ),
                 }
           )
         );
       } finally {
+        streamFinished = true;
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null;
         }
@@ -899,6 +913,7 @@ export default function App() {
       settings.language,
       settings.voiceEngine,
       speakMessage,
+      strings.busyRetryMessage,
     ]
   );
 
@@ -943,7 +958,7 @@ export default function App() {
         });
         const data = await res.json();
         if (!res.ok || !data.imageUrl) {
-          throw new Error(data.error || `HTTP ${res.status}`);
+          throw new Error('IMAGE_GENERATION_BUSY');
         }
 
         setConversations((prev) =>
@@ -967,8 +982,7 @@ export default function App() {
                 }
           )
         );
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
+      } catch {
         setConversations((prev) =>
           prev.map((c) =>
             c.id !== convId
@@ -982,7 +996,7 @@ export default function App() {
                           type: 'text',
                           isStreaming: false,
                           error: true,
-                          content: message,
+                          content: strings.busyRetryMessage,
                         }
                       : m
                   ),
@@ -993,7 +1007,7 @@ export default function App() {
         setIsBusy(false);
       }
     },
-    [settings.language]
+    [settings.language, strings.busyRetryMessage]
   );
 
   const handleSubmit = useCallback(

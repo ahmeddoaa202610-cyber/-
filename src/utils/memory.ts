@@ -246,27 +246,21 @@ export function buildMemoryPromptBlock(memory: UserMemory | null | undefined, la
 
   const lines: string[] = [];
   if (language === 'ar') {
-    lines.push('ذاكرة طويلة المدى عن المستخدم (استخدمها بلطف وطبيعية دون تغيير هويتك أبداً):');
-    if (safe.userName) lines.push(`- اسم المستخدم: ${safe.userName} (نادِه باسمه بود وطبيعية).`);
-    if (safe.lastTopic) lines.push(`- آخر موضوع دار بينكما في الجلسة السابقة: ${safe.lastTopic}`);
-    if (safe.lastSummary && safe.lastSummary !== safe.lastTopic) {
-      lines.push(`- ملخص مختصر: ${safe.lastSummary}`);
+    if (safe.userName || safe.preferences.length > 0) {
+      lines.push('معلومات عامة عن المستخدم (بدون ادعاء وجود محادثات سابقة غير موجودة في سجل الشات الحالي):');
+      if (safe.userName) lines.push(`- اسم المستخدم: ${safe.userName} (نادِه باسمه بود وطبيعية).`);
+      if (safe.preferences.length > 0) {
+        lines.push(`- تفضيلات عامة: ${safe.preferences.join(' | ')}`);
+      }
     }
-    if (safe.preferences.length > 0) {
-      lines.push(`- معلومات وتفضيلات شاركها المستخدم: ${safe.preferences.join(' | ')}`);
-    }
-    lines.push('- لو سألك المستخدم كنا بنتكلم عن إيه، أو رحبت به في بداية جلسة جديدة، اذكر آخر موضوع بوضوح واقترح تكملة الحديث من حيث توقفتم.');
   } else {
-    lines.push('Long-term user memory (use naturally without ever changing your own identity):');
-    if (safe.userName) lines.push(`- User name: ${safe.userName} (address them warmly by name).`);
-    if (safe.lastTopic) lines.push(`- Previous session topic: ${safe.lastTopic}`);
-    if (safe.lastSummary && safe.lastSummary !== safe.lastTopic) {
-      lines.push(`- Brief summary: ${safe.lastSummary}`);
+    if (safe.userName || safe.preferences.length > 0) {
+      lines.push('General user profile (never claim prior conversations that are not in the current chat log):');
+      if (safe.userName) lines.push(`- User name: ${safe.userName} (address them warmly by name).`);
+      if (safe.preferences.length > 0) {
+        lines.push(`- General preferences: ${safe.preferences.join(' | ')}`);
+      }
     }
-    if (safe.preferences.length > 0) {
-      lines.push(`- User preferences/facts: ${safe.preferences.join(' | ')}`);
-    }
-    lines.push('- If the user asks what you talked about or starts a fresh session, reference the previous topic naturally and offer to continue.');
   }
 
   return lines.join('\n');

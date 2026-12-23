@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, type Part } from '@google/genai';
 
 export function getAiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -68,7 +68,11 @@ export const SYSTEM_INSTRUCTION = `${CORE_IDENTITY_INSTRUCTION}
 سادساً — المهارات والتنسيق:
 - ساعد المستخدم بدقة ووضوح في العلوم، الثقافة، التكنولوجيا، التاريخ، البرمجة، الرياضيات، الكتابة، الترجمة، التلخيص، وتحليل الصور والملفات.
 - نسّق الإجابات الطويلة بشكل مريح ومنظم باستخدام عناوين (Markdown)، نقاط مرتبة، جداول عند الحاجة، وكتل برمجية محددة اللغة.
-- احتفظ بسياق المحادثة السابقة واستند إليه في ردودك، ولو أرفق المستخدم صورة أو ملف حلّله بدقة.`;
+- احتفظ بسياق المحادثة السابقة واستند إليه في ردودك، ولو أرفق المستخدم صورة أو ملف حلّله بدقة.
+
+سابعاً — الصدق بشأن سجل المحادثة الحالي:
+- لا تدّعِ أبداً وجود محادثات سابقة أو مواضيع قديمة غير موجودة فعلياً في سجل المحادثة الحالي المرسل مع الطلب.
+- لو كانت هذه بداية محادثة جديدة وسألك المستخدم عن محادثات سابقة أو "كنا بنتكلم عن إيه"، وضّح ببساطة وصدق أن هذه محادثة جديدة ولا توجد رسائل سابقة في هذا الشات.`;
 
 export interface IncomingAttachment {
   name: string;
@@ -84,6 +88,12 @@ export interface IncomingHistoryMessage {
   attachments?: IncomingAttachment[];
   type?: 'text' | 'image';
 }
+
+export const FREE_CHAT_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-helium',
+  'gemini-4-hydrogen',
+] as const;
 
 export function buildInputSteps(messages: IncomingHistoryMessage[]) {
   const steps: Array<Record<string, unknown>> = [];
@@ -144,6 +154,152 @@ export function buildInputSteps(messages: IncomingHistoryMessage[]) {
   return steps;
 }
 
+export interface GenerateContentTurn {
+  role: 'user' | 'model';
+  parts: Part[];
+}
+
+export function buildGenerateContentHistory(messages: IncomingHistoryMessage[]): GenerateContentTurn[] {
+  const contents: GenerateContentTurn[] = [];
+
+  for (const msg of messages) {
+    if (msg.role === 'user') {
+      const parts: Part[] = [];
+
+      if (Array.isArray(msg.attachments)) {
+        for (const att of msg.attachments) {
+          if ((att.kind === 'image' || att.kind === 'document') && att.data && att.mimeType) {
+            parts.push({
+              inlineData: {
+                mimeType: att.mimeType,
+                data: att.data,
+              },
+            });
+          } else if (att.kind === 'text' && att.textContent) {
+            parts.push({
+              text: `[ملف مرفق: ${att.name}]\n\`\`\`\n${att.textContent.slice(0, 60000)}\n\`\`\``,
+            });
+          }
+        }
+      }
+
+      if (msg.content && msg.content.trim().length > 0) {
+        parts.push({ text: msg.content });
+      }
+
+      if (parts.length > 0) {
+        const last = contents[contents.length - 1];
+        if (last && last.role === 'user') {
+          last.parts.push(...parts);
+        } else {
+          contents.push({ role: 'user', parts });
+        }
+      }
+    } else if (msg.role === 'assistant' && msg.type !== 'image' && msg.content.trim().length > 0) {
+      const last = contents[contents.length - 1];
+      if (last && last.role === 'model') {
+        last.parts.push({ text: msg.content });
+      } else {
+        contents.push({ role: 'model', parts: [{ text: msg.content }] });
+      }
+    }
+  }
+
+  return contents;
+}
+
+export function isRetryableBusyError(err: unknown): boolean {
+  const status = (err as { status?: number; code?: number })?.status ?? (err as { code?: number })?.code;
+  if (status === 503 || status === 429) return true;
+  const raw = err instanceof Error ? err.message : String(err);
+  const lower = raw.toLowerCase();
+  return (
+    lower.includes('503') ||
+    lower.includes('429') ||
+    lower.includes('unavailable') ||
+    lower.includes('overloaded') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota') ||
+    lower.includes('rate limit') ||
+    lower.includes('too many requests') ||
+    lower.includes('high demand')
+  );
+}
+
+const defaultDelay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export interface StreamModelsLike {
+  generateContentStream: (params: {
+    model: string;
+    contents: GenerateContentTurn[];
+    config?: { systemInstruction?: string };
+  }) => Promise<AsyncIterable<{ text?: string }>>;
+}
+
+export async function streamWithRetryAndFallback({
+  modelsApi,
+  contents,
+  systemInstruction,
+  isClosed,
+  onDelta,
+  delayFn = defaultDelay,
+  modelList = FREE_CHAT_MODELS,
+  primaryRetries = 2,
+}: {
+  modelsApi: StreamModelsLike;
+  contents: GenerateContentTurn[];
+  systemInstruction: string;
+  isClosed: () => boolean;
+  onDelta: (text: string) => void;
+  delayFn?: (ms: number) => Promise<void>;
+  modelList?: readonly string[];
+  primaryRetries?: number;
+}): Promise<{ modelUsed: string }> {
+  let lastError: unknown = null;
+
+  for (let modelIdx = 0; modelIdx < modelList.length; modelIdx += 1) {
+    const model = modelList[modelIdx];
+    const maxAttempts = modelIdx === 0 ? 1 + primaryRetries : 2;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      if (isClosed()) return { modelUsed: model };
+      let emittedAny = false;
+
+      try {
+        const responseStream = await modelsApi.generateContentStream({
+          model,
+          contents,
+          config: { systemInstruction },
+        });
+
+        for await (const chunk of responseStream) {
+          if (isClosed()) return { modelUsed: model };
+          if (chunk.text) {
+            emittedAny = true;
+            onDelta(chunk.text);
+          }
+        }
+
+        return { modelUsed: model };
+      } catch (err) {
+        lastError = err;
+        if (emittedAny || isClosed()) {
+          throw err;
+        }
+
+        const retryable = isRetryableBusyError(err);
+        if (retryable && attempt < maxAttempts) {
+          await delayFn(attempt * 500);
+          continue;
+        }
+        break;
+      }
+    }
+  }
+
+  throw lastError ?? new Error('ALL_MODELS_BUSY');
+}
+
 export function formatGeminiError(err: unknown, language: 'ar' | 'en' = 'ar'): { status: number; message: string; code: string } {
   const raw = err instanceof Error ? err.message : String(err);
   const lower = raw.toLowerCase();
@@ -176,8 +332,8 @@ export function formatGeminiError(err: unknown, language: 'ar' | 'en' = 'ar'): {
       code: 'RESOURCE_EXHAUSTED',
       message:
         language === 'ar'
-          ? 'تم تجاوز الحصة المتاحة أو أن هذه الميزة تتطلب مفتاح API مفعّلاً للفوترة (Paid Tier) في Settings > Secrets.'
-          : 'Quota exceeded or this feature requires a billing-enabled (paid) API key in Settings > Secrets.',
+          ? 'في ضغط دلوقتي، جرّب تاني بعد شوية'
+          : 'Things are busy right now, please try again in a moment.',
     };
   }
 
@@ -187,8 +343,8 @@ export function formatGeminiError(err: unknown, language: 'ar' | 'en' = 'ar'): {
       code: 'NOT_FOUND',
       message:
         language === 'ar'
-          ? 'النموذج المطلوب غير متاح حالياً لهذا المفتاح أو الإصدار.'
-          : 'The requested model is currently unavailable for this API key or endpoint.',
+          ? 'في ضغط دلوقتي، جرّب تاني بعد شوية'
+          : 'Things are busy right now, please try again in a moment.',
     };
   }
 
@@ -197,7 +353,7 @@ export function formatGeminiError(err: unknown, language: 'ar' | 'en' = 'ar'): {
     code: 'INTERNAL_ERROR',
     message:
       language === 'ar'
-        ? `حدث خطأ أثناء الاتصال بالذكاء الاصطناعي: ${raw}`
-        : `Error communicating with Gemini AI: ${raw}`,
+        ? 'في ضغط دلوقتي، جرّب تاني بعد شوية'
+        : 'Things are busy right now, please try again in a moment.',
   };
 }

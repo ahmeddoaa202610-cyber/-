@@ -22,6 +22,7 @@ export interface UiStrings {
   send: string;
   stopGenerating: string;
   retry: string;
+  busyRetryMessage: string;
   copy: string;
   copied: string;
   share: string;
@@ -123,6 +124,7 @@ const AR: UiStrings = {
   send: 'إرسال',
   stopGenerating: 'إيقاف التوليد',
   retry: 'إعادة المحاولة',
+  busyRetryMessage: 'في ضغط دلوقتي، جرّب تاني بعد شوية',
   copy: 'نسخ',
   copied: 'تم النسخ',
   share: 'مشاركة',
@@ -235,6 +237,7 @@ const EN: UiStrings = {
   send: 'Send',
   stopGenerating: 'Stop generating',
   retry: 'Retry',
+  busyRetryMessage: 'Things are busy right now, please try again in a moment.',
   copy: 'Copy',
   copied: 'Copied',
   share: 'Share',
