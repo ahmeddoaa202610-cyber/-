@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  ArrowUp,
   MessageSquareText,
   Mic,
   MicOff,
@@ -9,9 +8,16 @@ import {
   Volume2,
   VolumeX,
   X,
+  ArrowUp,
 } from 'lucide-react';
-import type { AppSettings, Language } from '../types';
+import type { AppSettings, ChatMessage, Language } from '../types';
 import { base64Int16ToFloat32, calculateRms, float32ToInt16Base64 } from '../utils/audioPcm';
+import {
+  SILENT_WAV_DATA_URI,
+  UNIFIED_VOICE_ID,
+  VOICE_OPTIONS,
+  formatPersonalVoiceMissingMessage,
+} from '../utils/voiceProfile';
 
 type LiveStatus = 'connecting' | 'listening' | 'thinking' | 'speaking' | 'muted' | 'error';
 
@@ -26,15 +32,18 @@ interface VoiceModeOverlayProps {
   onEndCall: () => void;
   /** Send a typed message directly into the SAME active text conversation */
   onSendTextMessage: (text: string) => void;
+  /** Sync voice-mode spoken turns back into the active conversation */
+  onSyncVoiceTurn: (userText: string, assistantText: string) => void;
   /** Trigger attaching a file/image into the same active conversation */
   onPickAttachment: () => void;
   language: Language;
   voice: AppSettings['geminiVoice'];
   onVoiceChange: (voice: AppSettings['geminiVoice']) => void;
   memoryContext?: string;
+  personalVoiceReady: boolean;
+  personalVoiceProvider: 'elevenlabs' | 'gemini-replicated' | 'none';
+  history: ChatMessage[];
 }
-
-const VOICES: Array<AppSettings['geminiVoice']> = ['Zephyr', 'Kore', 'Puck', 'Charon', 'Fenrir'];
 
 export function VoiceModeOverlay({
   isActive,
@@ -42,11 +51,15 @@ export function VoiceModeOverlay({
   onBackToChat,
   onEndCall,
   onSendTextMessage,
+  onSyncVoiceTurn,
   onPickAttachment,
   language,
   voice,
   onVoiceChange,
   memoryContext = '',
+  personalVoiceReady,
+  personalVoiceProvider,
+  history,
 }: VoiceModeOverlayProps) {
   const [status, setStatus] = useState<LiveStatus>('connecting');
   const [isMicMuted, setIsMicMuted] = useState(false);
@@ -57,6 +70,7 @@ export function VoiceModeOverlay({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [typedInput, setTypedInput] = useState('');
 
+  // Gemini Live WebSocket refs
   const wsRef = useRef<WebSocket | null>(null);
   const inputCtxRef = useRef<AudioContext | null>(null);
   const outputCtxRef = useRef<AudioContext | null>(null);
@@ -65,20 +79,46 @@ export function VoiceModeOverlay({
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const nextStartTimeRef = useRef(0);
+
+  // Personal Voice (STT -> Gemini -> Cloned TTS) Face-to-Face refs
+  const turnRecorderRef = useRef<MediaRecorder | null>(null);
+  const turnChunksRef = useRef<BlobPart[]>([]);
+  const turnAudioRef = useRef<HTMLAudioElement | null>(null);
+  const vadCtxRef = useRef<AudioContext | null>(null);
+  const vadRafRef = useRef<number | null>(null);
+  const speechDetectedRef = useRef(false);
+  const speechStartedAtRef = useRef(0);
+  const lastVoiceAtRef = useRef(0);
+  const processingTurnRef = useRef(false);
+
   const micMutedRef = useRef(false);
+  const speakerMutedRef = useRef(false);
   const statusRef = useRef<LiveStatus>('connecting');
   const cleanupRef = useRef<(() => void) | null>(null);
+  const historyRef = useRef<ChatMessage[]>(history);
+  const startTurnCaptureRef = useRef<(() => void) | null>(null);
+
+  historyRef.current = history;
+
+  // Determine whether this session uses the Voice-Turn (ElevenLabs Cloned) pipeline or WS Gemini Live
+  const isPersonalVoiceSelected = voice === UNIFIED_VOICE_ID;
+  const useTurnPipeline =
+    isPersonalVoiceSelected && personalVoiceReady && personalVoiceProvider === 'elevenlabs';
 
   useEffect(() => {
     micMutedRef.current = isMicMuted;
   }, [isMicMuted]);
 
   useEffect(() => {
+    speakerMutedRef.current = isSpeakerMuted;
     if (outputGainRef.current && outputCtxRef.current) {
       outputGainRef.current.gain.setValueAtTime(
         isSpeakerMuted ? 0 : 1,
         outputCtxRef.current.currentTime
       );
+    }
+    if (turnAudioRef.current) {
+      turnAudioRef.current.muted = isSpeakerMuted;
     }
   }, [isSpeakerMuted]);
 
@@ -100,6 +140,16 @@ export function VoiceModeOverlay({
       nextStartTimeRef.current = outputCtxRef.current.currentTime;
     } else {
       nextStartTimeRef.current = 0;
+    }
+    if (turnAudioRef.current) {
+      turnAudioRef.current.onended = null;
+      turnAudioRef.current.onerror = null;
+      turnAudioRef.current.pause();
+      try {
+        turnAudioRef.current.currentTime = 0;
+      } catch {
+        // ignore
+      }
     }
   }, []);
 
@@ -139,6 +189,23 @@ export function VoiceModeOverlay({
 
   const teardown = useCallback(() => {
     stopAllPlayback();
+    if (vadRafRef.current !== null) {
+      cancelAnimationFrame(vadRafRef.current);
+      vadRafRef.current = null;
+    }
+    if (turnRecorderRef.current && turnRecorderRef.current.state !== 'inactive') {
+      try {
+        turnRecorderRef.current.onstop = null;
+        turnRecorderRef.current.stop();
+      } catch {
+        // ignore
+      }
+      turnRecorderRef.current = null;
+    }
+    if (vadCtxRef.current) {
+      vadCtxRef.current.close().catch(() => {});
+      vadCtxRef.current = null;
+    }
     if (processorRef.current) {
       processorRef.current.disconnect();
       processorRef.current.onaudioprocess = null;
@@ -165,9 +232,131 @@ export function VoiceModeOverlay({
       }
       wsRef.current = null;
     }
+    processingTurnRef.current = false;
+    speechDetectedRef.current = false;
   }, [stopAllPlayback]);
 
   cleanupRef.current = teardown;
+
+  const submitVoiceTurn = useCallback(
+    async (payload: { audioBase64?: string; mimeType?: string; text?: string }) => {
+      if (processingTurnRef.current) return;
+      processingTurnRef.current = true;
+      setStatus('thinking');
+      setErrorMessage(null);
+      setLevel(0.15);
+
+      try {
+        const recentHistory = historyRef.current
+          .filter((m) => !m.error && m.type === 'text' && m.content.trim().length > 0)
+          .slice(-10)
+          .map((m) => ({
+            role: m.role,
+            type: m.type,
+            content: m.content,
+          }));
+
+        const res = await fetch('/api/voice/turn', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...payload,
+            language,
+            voice,
+            memoryContext,
+            history: recentHistory,
+          }),
+        });
+
+        const data = (await res.json()) as {
+          userTranscript?: string;
+          assistantText?: string;
+          audioDataUrl?: string | null;
+          silent?: boolean;
+          error?: string;
+          code?: string;
+        };
+
+        if (data.silent) {
+          processingTurnRef.current = false;
+          setStatus(micMutedRef.current ? 'muted' : 'listening');
+          setLevel(0);
+          startTurnCaptureRef.current?.();
+          return;
+        }
+
+        if (data.userTranscript) setUserTranscript(data.userTranscript);
+        if (data.assistantText) setAssistantTranscript(data.assistantText);
+        if (data.userTranscript && data.assistantText) {
+          onSyncVoiceTurn(data.userTranscript, data.assistantText);
+        }
+
+        if (!res.ok || !data.audioDataUrl) {
+          setErrorMessage(
+            data.error ||
+              (language === 'ar'
+                ? 'تعذّر توليد الرد بالصوت الشخصي.'
+                : 'Could not synthesize personal voice response.')
+          );
+          setStatus('error');
+          processingTurnRef.current = false;
+          return;
+        }
+
+        const audio = turnAudioRef.current || new Audio();
+        turnAudioRef.current = audio;
+        audio.muted = speakerMutedRef.current;
+        audio.src = data.audioDataUrl;
+
+        // Animate orb smoothly while cloned audio plays
+        let pulseFrame: number | null = null;
+        const animateSpeaking = () => {
+          if (statusRef.current !== 'speaking') return;
+          setLevel(0.25 + Math.abs(Math.sin(performance.now() / 140)) * 0.55);
+          pulseFrame = requestAnimationFrame(animateSpeaking);
+        };
+
+        audio.onplay = () => {
+          setStatus('speaking');
+          animateSpeaking();
+        };
+        audio.onended = () => {
+          if (pulseFrame !== null) cancelAnimationFrame(pulseFrame);
+          processingTurnRef.current = false;
+          setLevel(0);
+          setStatus(micMutedRef.current ? 'muted' : 'listening');
+          if (!micMutedRef.current) {
+            startTurnCaptureRef.current?.();
+          }
+        };
+        audio.onerror = () => {
+          if (pulseFrame !== null) cancelAnimationFrame(pulseFrame);
+          processingTurnRef.current = false;
+          setLevel(0);
+          setErrorMessage(
+            language === 'ar'
+              ? 'تعذّر تشغيل الصوت على هذا الجهاز.'
+              : 'Could not play voice response on this device.'
+          );
+          setStatus('error');
+        };
+
+        await audio.play();
+      } catch (err) {
+        processingTurnRef.current = false;
+        setLevel(0);
+        setErrorMessage(
+          err instanceof Error
+            ? err.message
+            : language === 'ar'
+              ? 'حدث خطأ أثناء المحادثة الصوتية.'
+              : 'Voice conversation error.'
+        );
+        setStatus('error');
+      }
+    },
+    [language, memoryContext, onSyncVoiceTurn, voice]
+  );
 
   useEffect(() => {
     if (!isActive) {
@@ -182,6 +371,161 @@ export function VoiceModeOverlay({
     setAssistantTranscript('');
     setIsMicMuted(false);
     setLevel(0);
+
+    // Strictly refuse default/prebuilt substitution when user's personal voice is selected without keys
+    if (isPersonalVoiceSelected && !personalVoiceReady) {
+      setErrorMessage(formatPersonalVoiceMissingMessage(language));
+      setStatus('error');
+      return;
+    }
+
+    // Unlock HTML5 Audio synchronously at Voice Mode activation for mobile Safari/Chrome
+    if (!turnAudioRef.current) {
+      turnAudioRef.current = new Audio();
+      turnAudioRef.current.preload = 'auto';
+    }
+    try {
+      turnAudioRef.current.muted = true;
+      turnAudioRef.current.src = SILENT_WAV_DATA_URI;
+      turnAudioRef.current.play().catch(() => {});
+    } catch {
+      // ignore
+    }
+
+    if (useTurnPipeline) {
+      async function startPersonalVoiceTurnLoop() {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              channelCount: 1,
+              echoCancellation: true,
+              noiseSuppression: true,
+            },
+          });
+          if (cancelled) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          mediaStreamRef.current = stream;
+
+          const vadCtx = new AudioContext();
+          vadCtxRef.current = vadCtx;
+          if (vadCtx.state === 'suspended') await vadCtx.resume();
+          const source = vadCtx.createMediaStreamSource(stream);
+          const analyser = vadCtx.createAnalyser();
+          analyser.fftSize = 1024;
+          source.connect(analyser);
+          const timeData = new Float32Array(analyser.fftSize);
+
+          const candidateMimes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', ''];
+          const chosenMime =
+            candidateMimes.find((m) => !m || MediaRecorder.isTypeSupported(m)) || '';
+
+          const startCapture = () => {
+            if (cancelled || micMutedRef.current || processingTurnRef.current) return;
+            if (turnRecorderRef.current && turnRecorderRef.current.state !== 'inactive') return;
+
+            const recorder = chosenMime
+              ? new MediaRecorder(stream, { mimeType: chosenMime })
+              : new MediaRecorder(stream);
+            turnChunksRef.current = [];
+            speechDetectedRef.current = false;
+            speechStartedAtRef.current = 0;
+            lastVoiceAtRef.current = 0;
+
+            recorder.ondataavailable = (ev) => {
+              if (ev.data && ev.data.size > 0) {
+                turnChunksRef.current.push(ev.data);
+              }
+            };
+            recorder.onstop = async () => {
+              turnRecorderRef.current = null;
+              if (cancelled || !speechDetectedRef.current) return;
+
+              const blob = new Blob(turnChunksRef.current, {
+                type: recorder.mimeType || 'audio/webm',
+              });
+              turnChunksRef.current = [];
+              if (blob.size < 600) {
+                if (!micMutedRef.current && !processingTurnRef.current) {
+                  startCapture();
+                }
+                return;
+              }
+
+              const dataUrl = await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(String(reader.result));
+                reader.onerror = () => reject(new Error('Failed to read recorded turn'));
+                reader.readAsDataURL(blob);
+              });
+              const commaIdx = dataUrl.indexOf(',');
+              const audioBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+              await submitVoiceTurn({
+                audioBase64,
+                mimeType: (recorder.mimeType || 'audio/webm').split(';')[0],
+              });
+            };
+
+            turnRecorderRef.current = recorder;
+            recorder.start(200);
+          };
+
+          startTurnCaptureRef.current = startCapture;
+          setStatus('listening');
+          startCapture();
+
+          const monitorAudio = () => {
+            if (cancelled) return;
+            if (
+              statusRef.current === 'listening' &&
+              !micMutedRef.current &&
+              !processingTurnRef.current
+            ) {
+              analyser.getFloatTimeDomainData(timeData);
+              const rms = calculateRms(timeData);
+              setLevel(Math.min(1, rms * 5));
+
+              const now = performance.now();
+              if (rms > 0.025) {
+                if (!speechDetectedRef.current) {
+                  speechDetectedRef.current = true;
+                  speechStartedAtRef.current = now;
+                }
+                lastVoiceAtRef.current = now;
+              } else if (
+                speechDetectedRef.current &&
+                now - speechStartedAtRef.current > 450 &&
+                now - lastVoiceAtRef.current > 1300
+              ) {
+                if (turnRecorderRef.current && turnRecorderRef.current.state === 'recording') {
+                  turnRecorderRef.current.stop();
+                }
+              }
+            }
+            vadRafRef.current = requestAnimationFrame(monitorAudio);
+          };
+          vadRafRef.current = requestAnimationFrame(monitorAudio);
+        } catch (err) {
+          if (cancelled) return;
+          const msg = err instanceof Error ? err.message : String(err);
+          setErrorMessage(
+            language === 'ar'
+              ? msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('denied')
+                ? 'يرجى السماح بصلاحية الميكروفون في المتصفح لبدء المحادثة الصوتية.'
+                : `تعذّر تشغيل الميكروفون: ${msg}`
+              : msg
+          );
+          setStatus('error');
+        }
+      }
+
+      startPersonalVoiceTurnLoop();
+      return () => {
+        cancelled = true;
+        cleanupRef.current?.();
+      };
+    }
 
     async function startLiveSession() {
       try {
@@ -329,23 +673,46 @@ export function VoiceModeOverlay({
     };
     // Intentionally exclude isSpeakerMuted so toggling speaker never reconnects the call
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isActive, language, voice, playPcmChunk, stopAllPlayback, teardown]);
+  }, [
+    isActive,
+    isPersonalVoiceSelected,
+    language,
+    personalVoiceReady,
+    personalVoiceProvider,
+    playPcmChunk,
+    stopAllPlayback,
+    submitVoiceTurn,
+    teardown,
+    useTurnPipeline,
+    voice,
+  ]);
 
   const handleTypedSubmit = (e: FormEvent) => {
     e.preventDefault();
     const text = typedInput.trim();
     if (!text) return;
 
-    // 1. Add to the SAME active text conversation & trigger streaming response
-    onSendTextMessage(text);
+    setUserTranscript(text);
+    setTypedInput('');
 
-    // 2. Also forward to the live Gemini voice session when connected
+    if (useTurnPipeline) {
+      if (turnRecorderRef.current && turnRecorderRef.current.state === 'recording') {
+        speechDetectedRef.current = false;
+        try {
+          turnRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      submitVoiceTurn({ text });
+      return;
+    }
+
+    // Fallback for Gemini Live WebSocket mode
+    onSendTextMessage(text);
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'text', text }));
     }
-
-    setUserTranscript(text);
-    setTypedInput('');
   };
 
   if (!isActive || !isVisible) return null;
@@ -377,7 +744,7 @@ export function VoiceModeOverlay({
           thinking: 'ثواني بفكر...',
           speaking: 'أحمد أبو النيل بيتكلم',
           muted: 'الميكروفون مكتوم',
-          error: 'الميكروفون غير متاح حالياً',
+          error: 'الصوت غير متاح حالياً',
         }
       : {
           connecting: 'Connecting...',
@@ -385,7 +752,7 @@ export function VoiceModeOverlay({
           thinking: 'Thinking...',
           speaking: 'Speaking...',
           muted: 'Microphone muted',
-          error: 'Microphone unavailable',
+          error: 'Voice unavailable',
         };
 
   return (
@@ -452,8 +819,12 @@ export function VoiceModeOverlay({
               type="button"
               onClick={() => {
                 stopAllPlayback();
+                processingTurnRef.current = false;
                 setStatus(isMicMuted ? 'muted' : 'listening');
                 setLevel(0);
+                if (useTurnPipeline && !isMicMuted) {
+                  startTurnCaptureRef.current?.();
+                }
               }}
               aria-label={language === 'ar' ? 'مقاطعة الرد' : 'Interrupt response'}
               className="inline-flex h-10 items-center gap-1.5 rounded-full bg-zinc-900/90 px-3.5 text-xs font-medium text-white transition-colors hover:bg-zinc-800"
@@ -463,16 +834,16 @@ export function VoiceModeOverlay({
             </button>
           )}
 
-          {/* Voice preset selector */}
+          {/* Voice selector */}
           <select
             value={voice}
             onChange={(e) => onVoiceChange(e.target.value as AppSettings['geminiVoice'])}
             aria-label={language === 'ar' ? 'اختيار الصوت' : 'Select Voice'}
             className="h-10 rounded-full bg-zinc-900/90 px-3.5 text-xs font-medium text-zinc-200 outline-none transition-colors hover:bg-zinc-800"
           >
-            {VOICES.map((v) => (
-              <option key={v} value={v} className="bg-zinc-900 text-white">
-                {v}
+            {VOICE_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id} className="bg-zinc-900 text-white">
+                {language === 'en' ? opt.labelEn : opt.labelAr}
               </option>
             ))}
           </select>
@@ -501,8 +872,20 @@ export function VoiceModeOverlay({
             onClick={() => {
               if (status === 'speaking') {
                 stopAllPlayback();
+                processingTurnRef.current = false;
                 setStatus(isMicMuted ? 'muted' : 'listening');
                 setLevel(0);
+                if (useTurnPipeline && !isMicMuted) {
+                  startTurnCaptureRef.current?.();
+                }
+              } else if (
+                useTurnPipeline &&
+                status === 'listening' &&
+                turnRecorderRef.current &&
+                turnRecorderRef.current.state === 'recording'
+              ) {
+                speechDetectedRef.current = true;
+                turnRecorderRef.current.stop();
               }
             }}
             aria-label={
@@ -538,7 +921,7 @@ export function VoiceModeOverlay({
         <p className="mt-6 text-sm font-medium text-zinc-300">{statusText[status]}</p>
 
         {errorMessage && (
-          <p className="mt-3 max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900/90 px-4 py-2 text-xs leading-5 text-zinc-300">
+          <p className="mt-3 max-w-md rounded-2xl border border-zinc-800 bg-zinc-900/90 px-4 py-2.5 text-xs leading-5 text-zinc-200">
             {errorMessage}
           </p>
         )}
@@ -598,6 +981,18 @@ export function VoiceModeOverlay({
                 const next = !prev;
                 if (status !== 'error' && status !== 'connecting') {
                   setStatus(next ? 'muted' : 'listening');
+                }
+                if (useTurnPipeline) {
+                  if (next && turnRecorderRef.current?.state === 'recording') {
+                    speechDetectedRef.current = false;
+                    try {
+                      turnRecorderRef.current.stop();
+                    } catch {
+                      // ignore
+                    }
+                  } else if (!next && !processingTurnRef.current) {
+                    setTimeout(() => startTurnCaptureRef.current?.(), 50);
+                  }
                 }
                 return next;
               });

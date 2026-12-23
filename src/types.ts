@@ -3,6 +3,17 @@ export type Theme = 'dark' | 'light';
 export type ComposerMode = 'chat' | 'image';
 export type ImageAspectRatio = '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
 export type VoiceEngine = 'browser' | 'gemini';
+export type GeminiVoiceId =
+  | 'ahmed-personal'
+  | 'ar-eg-concierge-1'
+  | 'ar-eg-techagent-12'
+  | 'ar-eg-concierge-4'
+  | 'ar-eg-storyteller-3'
+  | 'Kore'
+  | 'Puck'
+  | 'Charon'
+  | 'Fenrir'
+  | 'Zephyr';
 
 export interface Attachment {
   id: string;
@@ -45,7 +56,8 @@ export interface AppSettings {
   speechRate: number; // 0.6 to 1.8
   autoSpeak: boolean;
   voiceEngine: VoiceEngine;
-  geminiVoice: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
+  geminiVoice: GeminiVoiceId;
+  voiceProfileV2?: boolean;
   displayName: string;
   email: string;
   customInstruction: string;

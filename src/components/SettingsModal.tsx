@@ -3,6 +3,7 @@ import { Brain, Download, Shield, Trash2, User, Volume2, X, SlidersHorizontal } 
 import type { AppSettings, Language, Theme, VoiceEngine } from '../types';
 import type { UiStrings } from '../utils/i18n';
 import type { UserMemory } from '../utils/memory';
+import { VOICE_OPTIONS } from '../utils/voiceProfile';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -19,8 +20,6 @@ interface SettingsModalProps {
 }
 
 type SettingsTab = 'general' | 'voice' | 'account' | 'privacy';
-
-const GEMINI_VOICES: Array<AppSettings['geminiVoice']> = ['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr'];
 
 export function SettingsModal({
   isOpen,
@@ -205,9 +204,9 @@ export function SettingsModal({
                       }
                       className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-900 outline-none focus:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
                     >
-                      {GEMINI_VOICES.map((voice) => (
-                        <option key={voice} value={voice}>
-                          {voice}
+                      {VOICE_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {settings.language === 'en' ? opt.labelEn : opt.labelAr}
                         </option>
                       ))}
                     </select>

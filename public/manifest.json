@@ -1,0 +1,29 @@
+{
+  "name": "أحمد أبو النيل",
+  "short_name": "أحمد أبو النيل",
+  "description": "تطبيق ذكاء اصطناعي متكامل للمحادثات، الصوت، وتحليل وإنشاء الصور باسم أحمد أبو النيل",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "lang": "ar",
+  "dir": "rtl",
+  "categories": ["ai", "utilities", "productivity"],
+  "icons": [
+    {
+      "src": "/assets/aistudio/file_000000004f7482109dcf8961adb654ed_73190b89.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/aistudio/file_000000004f7482109dcf8961adb654ed_73190b89.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

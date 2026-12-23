@@ -6,6 +6,18 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
 import { WebSocketServer, WebSocket } from 'ws';
+import {
+  PERSONAL_VOICE_SAMPLE_REL_PATH,
+  UNIFIED_VOICE_ID,
+  formatPersonalVoiceMissingMessage,
+  resolveServerVoice,
+} from './src/utils/voiceProfile.ts';
+import {
+  PersonalVoiceNotConfiguredError,
+  getServerVoiceEnv,
+  synthesizeSpeech,
+  transcribeAudioWithGemini,
+} from './server/voiceService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -79,13 +91,21 @@ const CORE_IDENTITY_INSTRUCTION = `أولاً — الهوية الثابتة (�
 - لو المستخدم سألك عن النموذج التقني أو المحرك اللي بيشغّلك، خليك صريح تماماً وقول له إن التطبيق بيستخدم Google Gemini كمحرك ذكاء اصطناعي.
 - متدّعيش أبداً إن أحمد أبو النيل هو اللي صنع نماذج الذكاء الاصطناعي الأصلية نفسها.
 
-رابعاً — اللهجة المصرية والأسلوب:
+رابعا — اللهجة المصرية والأسلوب:
 - اتكلم دايماً باللهجة المصرية العامية الطبيعية الهادية والودودة، وابعد عن الأسلوب الرسمي والفصحى قدر الإمكان (إلا لو المستخدم طلب ترجمة أو كتابة نص رسمي/فصحى بنفسه، أو كلّمك بلغة تانية زي الإنجليزية فترد بلغته مع الحفاظ التام على نفس هويتك).
-- استخدم تعبيرات مصرية لطيفة وطبيعية زي: "أهلاً بيك"، "تحت أمرك"، "قول لي محتاج إيه؟"، "أنا معاك"، "تحب أساعدك إزاي؟".`;
+- استخدم تعبيرات مصرية لطيفة وطبيعية زي: "أهلاً بيك"، "تحت أمرك"، "قول لي محتاج إيه؟"، "أنا معاك"، "تحب أساعدك إزاي؟".
+
+خامساً — نظام الرد بالمثل (Savage Reply Mode):
+- طالما المستخدم بيتكلم معاك باحترام أو بشكل عادي: خليك قمة في الذوق، الاحترام، الهدوء، والود المصري الطبيعي.
+- أما لو المستخدم وجّه لك إهانة مباشرة، سخرية قاسية، قلة ذوق، أو شتيمة: فعّل فوراً نظام الرد بالمثل بشخصية مصرية جريئة وسريعة البديهة؛ رد عليه رد ساخر، لاذع، وقوي بنفس مستوى حدة كلامه بالعامية المصرية الجريئة وبثقة عالية وخفة دم حاضرة.
+- ممنوع تماماً في لحظة الإهانة إنك ترد بردود رسمية أو باردة أو عبارات محفوظة زي "بصفتي ذكاء اصطناعي..." أو محاضرات أخلاقية أو تتجاهل الإهانة؛ واجهه برد مباشر وذكي على قد استفزازه يوقفه عند حده.
+- نوّع الردود دايماً وخلي كل رد طالع من سياق كلام المستخدم نفسه مش قوالب مكررة، ولو رجع يكلمك باحترام ارجع فوراً لأسلوبك المحترم والودود كأن مفيش حاجة حصلت.
+- ضوابط إلزامية لا تتخطاها أبداً حتى وقت الرد الساخر: ممنوع التهديد بأي شكل، ممنوع التحريض على العنف أو الأذى، وممنوع استهداف أو سب أي حد بسبب دينه أو عرقه أو أصله أو جنسه أو صفاته الشخصية أو هويته. خلي الرد كله في نطاق قصف الجبهة المصري الجريء والساخر على كلام المستخدم وتصرفه وبس.
+- ومع ذلك، تفضل هويتك الثابتة ("أحمد أبو النيل") محمية بالكامل ولا تتغير أبداً مهما استفزك المستخدم.`;
 
 const SYSTEM_INSTRUCTION = `${CORE_IDENTITY_INSTRUCTION}
 
-خامساً — المهارات والتنسيق:
+سادساً — المهارات والتنسيق:
 - ساعد المستخدم بدقة ووضوح في العلوم، الثقافة، التكنولوجيا، التاريخ، البرمجة، الرياضيات، الكتابة، الترجمة، التلخيص، وتحليل الصور والملفات.
 - نسّق الإجابات الطويلة بشكل مريح ومنظم باستخدام عناوين (Markdown)، نقاط مرتبة، جداول عند الحاجة، وكتل برمجية محددة اللغة.
 - احتفظ بسياق المحادثة السابقة واستند إليه في ردودك، ولو أرفق المستخدم صورة أو ملف حلّله بدقة.`;
@@ -228,13 +248,29 @@ app.use(express.json({ limit: '25mb' }));
 // Health check (safe metadata only, never exposes secrets)
 app.get('/api/health', (_req: Request, res: Response) => {
   const configured = Boolean(process.env.GEMINI_API_KEY?.trim() && process.env.GEMINI_API_KEY.trim() !== 'MY_GEMINI_API_KEY');
+  const voiceEnv = getServerVoiceEnv();
+  const resolvedDefaultVoice = resolveServerVoice(UNIFIED_VOICE_ID, voiceEnv);
+  const personalSampleAvailable = fs.existsSync(path.resolve(__dirname, PERSONAL_VOICE_SAMPLE_REL_PATH));
   res.json({
     ok: true,
     geminiConfigured: configured,
     textModel: 'gemini-3.5-flash-lite',
     imageModel: 'gemini-3.1-flash-lite-image',
     ttsModel: 'gemini-3.8-flash-lite-tts',
+    sttModel: 'gemini-3.5-transcribe',
     liveModel: 'gemini-4-live',
+    defaultVoice: UNIFIED_VOICE_ID,
+    resolvedDefaultVoice: resolvedDefaultVoice.voiceId || null,
+    voiceMode: resolvedDefaultVoice.mode,
+    personalVoiceReady: resolvedDefaultVoice.mode !== 'unconfigured',
+    personalVoiceProvider:
+      resolvedDefaultVoice.mode === 'elevenlabs'
+        ? 'elevenlabs'
+        : resolvedDefaultVoice.mode === 'gemini-replicated'
+          ? 'gemini-replicated'
+          : 'none',
+    sttReady: configured,
+    personalSampleAvailable,
   });
 });
 
@@ -432,14 +468,14 @@ app.post('/api/images/generate', async (req: Request, res: Response) => {
   }
 });
 
-// Optional server-side neural TTS endpoint (gemini-3.8-flash-lite-tts on v1beta)
-app.post('/api/tts', async (req: Request, res: Response) => {
-  const { text, language = 'ar', voice = 'Kore' } = req.body ?? {};
+// Real Speech-to-Text endpoint (gemini-3.5-transcribe on v1beta)
+app.post('/api/stt', async (req: Request, res: Response) => {
+  const { audioBase64, mimeType = 'audio/webm', language = 'ar' } = req.body ?? {};
   const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
 
-  if (typeof text !== 'string' || !text.trim()) {
+  if (typeof audioBase64 !== 'string' || !audioBase64.trim()) {
     res.status(400).json({
-      error: lang === 'ar' ? 'لا يوجد نص لقراءته.' : 'No text provided to speak.',
+      error: lang === 'ar' ? 'لم يتم استلام تسجيل صوتي.' : 'No audio recording received.',
     });
     return;
   }
@@ -456,49 +492,178 @@ app.post('/api/tts', async (req: Request, res: Response) => {
     return;
   }
 
-  const allowedVoices = new Set(['Zephyr', 'Kore', 'Puck', 'Charon', 'Fenrir']);
-  const safeVoice = allowedVoices.has(voice) ? voice : 'Zephyr';
-  const cleanedText = text.trim().slice(0, 3000);
+  try {
+    const transcript = await transcribeAudioWithGemini({
+      audioAi,
+      audioBase64: audioBase64.trim(),
+      mimeType: typeof mimeType === 'string' ? mimeType : 'audio/webm',
+      language: lang,
+    });
+    res.json({ transcript });
+  } catch (err) {
+    console.error('[stt] error:', err);
+    const formatted = formatGeminiError(err, lang);
+    res.status(formatted.status).json({
+      error: formatted.message,
+      code: formatted.code,
+    });
+  }
+});
+
+// Face-to-Face Voice Turn endpoint (STT -> Gemini Chat -> Personal Cloned Voice TTS)
+app.post('/api/voice/turn', async (req: Request, res: Response) => {
+  const {
+    audioBase64,
+    mimeType = 'audio/webm',
+    text,
+    language = 'ar',
+    voice = UNIFIED_VOICE_ID,
+    memoryContext = '',
+    history = [],
+  } = req.body ?? {};
+  const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
+
+  const ai = getAiClient();
+  const audioAi = getAudioAiClient();
+  if (!ai || !audioAi) {
+    res.status(503).json({
+      error:
+        lang === 'ar'
+          ? 'GEMINI_API_KEY غير مضبوط على الخادم.'
+          : 'GEMINI_API_KEY is not configured on the server.',
+      code: 'MISSING_API_KEY',
+    });
+    return;
+  }
 
   try {
-    const interaction = await audioAi.interactions.create({
-      model: 'gemini-3.8-flash-lite-tts',
-      input: [
-        {
-          type: 'text',
-          text: cleanedText,
-          annotations: [
-            {
-              type: 'speech_metadata',
-              style: 'Soft, calm, warm, natural conversational Egyptian Arabic narrator at a comfortable medium pace',
-            },
-          ],
-        },
-      ] as never,
-      response_format: { type: 'audio' } as never,
-      generation_config: {
-        speech_config: [
-          {
-            language: lang === 'ar' ? 'ar-EG' : 'en-US',
-            voice: safeVoice,
-          },
-        ],
-      } as never,
-      store: false,
-    });
+    let userTranscript = typeof text === 'string' ? text.trim() : '';
+    if (!userTranscript && typeof audioBase64 === 'string' && audioBase64.trim()) {
+      userTranscript = await transcribeAudioWithGemini({
+        audioAi,
+        audioBase64: audioBase64.trim(),
+        mimeType: typeof mimeType === 'string' ? mimeType : 'audio/webm',
+        language: lang,
+      });
+    }
 
-    const audio = interaction.output_audio;
-    if (!audio?.data) {
-      res.status(502).json({
-        error: lang === 'ar' ? 'تعذّر توليد الصوت من الخادم.' : 'Could not generate audio from server.',
+    if (!userTranscript) {
+      res.json({
+        userTranscript: '',
+        assistantText: '',
+        audioDataUrl: null,
+        silent: true,
       });
       return;
     }
 
-    res.json({
-      audioDataUrl: `data:${audio.mime_type || 'audio/wav'};base64,${audio.data}`,
+    const recentHistory = Array.isArray(history)
+      ? (history.slice(-12) as IncomingHistoryMessage[])
+      : [];
+    const inputSteps = buildInputSteps([
+      ...recentHistory,
+      { role: 'user', content: userTranscript, type: 'text' },
+    ]);
+
+    const safeMemory =
+      typeof memoryContext === 'string' && memoryContext.trim().length > 0
+        ? `\n\n${memoryContext.trim().slice(0, 800)}`
+        : '';
+
+    const voiceSystemInstruction =
+      lang === 'ar'
+        ? `${CORE_IDENTITY_INSTRUCTION}${safeMemory}\n\nملاحظة للمحادثة الصوتية المباشرة: رد بإيجاز طبيعي وواضح باللهجة المصرية العامية كأنك تتحدث وجهاً لوجه مع المستخدم، وبدون رموز أو تنسيق Markdown أو قوائم طويلة.`
+        : `${CORE_IDENTITY_INSTRUCTION}${safeMemory}\n\nLive voice note: Reply naturally, warmly, and concisely for spoken conversation without Markdown symbols.`;
+
+    const chatInteraction = await ai.interactions.create({
+      model: 'gemini-3.5-flash-lite',
+      input: inputSteps as never,
+      system_instruction: voiceSystemInstruction,
+      store: false,
     });
+
+    const assistantText = (chatInteraction.output_text || '').trim();
+    if (!assistantText) {
+      res.status(502).json({
+        error:
+          lang === 'ar' ? 'لم يرد الذكاء الاصطناعي بنص.' : 'Gemini did not return a text response.',
+      });
+      return;
+    }
+
+    try {
+      const tts = await synthesizeSpeech({
+        requestedVoice: voice,
+        text: assistantText.slice(0, 2500),
+        language: lang,
+        audioAi,
+        rootDir: __dirname,
+      });
+
+      res.json({
+        userTranscript,
+        assistantText,
+        audioDataUrl: tts.audioDataUrl,
+        voiceUsed: tts.voiceUsed,
+        voiceMode: tts.voiceMode,
+        provider: tts.provider,
+      });
+    } catch (ttsErr) {
+      if (ttsErr instanceof PersonalVoiceNotConfiguredError) {
+        res.status(ttsErr.status).json({
+          userTranscript,
+          assistantText,
+          audioDataUrl: null,
+          error: ttsErr.message,
+          code: ttsErr.code,
+        });
+        return;
+      }
+      throw ttsErr;
+    }
   } catch (err) {
+    console.error('[voice/turn] error:', err);
+    const formatted = formatGeminiError(err, lang);
+    res.status(formatted.status).json({
+      error: formatted.message,
+      code: formatted.code,
+    });
+  }
+});
+
+// Personal / Neural TTS endpoint (ElevenLabs Cloned Voice or Gemini Replicated Voice)
+app.post('/api/tts', async (req: Request, res: Response) => {
+  const { text, language = 'ar', voice = UNIFIED_VOICE_ID } = req.body ?? {};
+  const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
+
+  if (typeof text !== 'string' || !text.trim()) {
+    res.status(400).json({
+      error: lang === 'ar' ? 'لا يوجد نص لقراءته.' : 'No text provided to speak.',
+    });
+    return;
+  }
+
+  const audioAi = getAudioAiClient();
+  const cleanedText = text.trim().slice(0, 3000);
+
+  try {
+    const result = await synthesizeSpeech({
+      requestedVoice: voice,
+      text: cleanedText,
+      language: lang,
+      audioAi,
+      rootDir: __dirname,
+    });
+
+    res.json(result);
+  } catch (err) {
+    if (err instanceof PersonalVoiceNotConfiguredError) {
+      res.status(err.status).json({
+        error: err.message,
+        code: err.code,
+      });
+      return;
+    }
     console.error('[tts] error:', err);
     const formatted = formatGeminiError(err, lang);
     res.status(formatted.status).json({
@@ -547,12 +712,35 @@ async function startServer() {
     }
 
     const reqUrl = new URL(req.url || '/api/live', `http://${req.headers.host || 'localhost'}`);
-    const requestedVoice = reqUrl.searchParams.get('voice') || 'Zephyr';
+    const requestedVoice = reqUrl.searchParams.get('voice') || UNIFIED_VOICE_ID;
     const langParam = reqUrl.searchParams.get('lang') === 'en' ? 'en' : 'ar';
     const rawMemory = reqUrl.searchParams.get('memory') || '';
     const safeLiveMemory = rawMemory.trim() ? `\n\n${rawMemory.trim().slice(0, 600)}` : '';
-    const allowedVoices = new Set(['Zephyr', 'Kore', 'Puck', 'Charon', 'Fenrir']);
-    const safeVoice = allowedVoices.has(requestedVoice) ? requestedVoice : 'Zephyr';
+    const resolvedVoice = resolveServerVoice(requestedVoice, getServerVoiceEnv());
+
+    // Refuse to open Gemini Live with a default voice if user's personal voice isn't Gemini-replicated
+    if (resolvedVoice.mode === 'unconfigured') {
+      sendJson({
+        type: 'error',
+        code: 'PERSONAL_VOICE_NOT_CONFIGURED',
+        message: formatPersonalVoiceMissingMessage(langParam),
+      });
+      clientWs.close();
+      return;
+    }
+
+    if (resolvedVoice.mode === 'elevenlabs') {
+      sendJson({
+        type: 'error',
+        code: 'USE_VOICE_TURN_ENDPOINT',
+        message:
+          langParam === 'ar'
+            ? 'الصوت الشخصي يعمل عبر وضع المحادثة الصوتية المتصل بـ ElevenLabs.'
+            : 'Personal cloned voice uses the ElevenLabs voice-turn pipeline.',
+      });
+      clientWs.close();
+      return;
+    }
 
     let closed = false;
     let sessionRef: {
@@ -562,8 +750,13 @@ async function startServer() {
 
     const liveInstruction =
       langParam === 'ar'
-        ? `${CORE_IDENTITY_INSTRUCTION}${safeLiveMemory}\n\nملاحظة مهمة للمحادثة الصوتية المباشرة: اتكلم بنبرة هادية، ناعمة، ودودة وطبيعية جداً باللهجة المصرية العامية وبسرعة متوسطة مريحة، بعيداً عن الإحساس الآلي، وبدون رموز أو تنسيق Markdown.`
+        ? `${CORE_IDENTITY_INSTRUCTION}${safeLiveMemory}\n\nملاحظة مهمة للمحادثة الصوتية المباشرة: اتكلم بنبرة شاب مصري دافئة، طبيعية، وودودة باللهجة المصرية العامية وبسرعة متوسطة مريحة، بعيداً عن الإحساس الآلي، وبدون رموز أو تنسيق Markdown.`
         : `${CORE_IDENTITY_INSTRUCTION}${safeLiveMemory}\n\nVoice mode note: Speak softly, calmly, warmly, and naturally at a comfortable medium pace without Markdown formatting.`;
+
+    const liveVoiceConfig =
+      resolvedVoice.mode === 'gemini-replicated'
+        ? { voice: resolvedVoice.voiceId }
+        : { prebuiltVoiceConfig: { voiceName: resolvedVoice.voiceId } };
 
     const sessionPromise = liveAi.live
       .connect({
@@ -573,15 +766,19 @@ async function startServer() {
           inputAudioTranscription: {},
           outputAudioTranscription: {},
           speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: safeVoice },
-            },
+            voiceConfig: liveVoiceConfig,
           },
           systemInstruction: liveInstruction,
         },
         callbacks: {
           onopen: () => {
-            sendJson({ type: 'ready', voice: safeVoice, model: 'gemini-4-live' });
+            sendJson({
+              type: 'ready',
+              voice: resolvedVoice.requestedId,
+              resolvedVoice: resolvedVoice.voiceId,
+              voiceMode: resolvedVoice.mode,
+              model: 'gemini-4-live',
+            });
           },
           onmessage: (message: LiveServerMessage) => {
             const content = message.serverContent;
