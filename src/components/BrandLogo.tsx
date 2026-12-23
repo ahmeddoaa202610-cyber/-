@@ -1,13 +1,15 @@
 interface BrandLogoProps {
   size?: number;
   className?: string;
+  variant?: 'default' | 'splash';
 }
 
 /**
  * Custom geometric logo for Ahmed Abou El Nile AI:
  * A clean monogram blending an architectural "A" arch with a flowing Nile curve.
  */
-export function BrandLogo({ size = 32, className = '' }: BrandLogoProps) {
+export function BrandLogo({ size = 32, className = '', variant = 'default' }: BrandLogoProps) {
+  const isSplash = variant === 'splash';
   return (
     <svg
       width={size}
@@ -18,10 +20,15 @@ export function BrandLogo({ size = 32, className = '' }: BrandLogoProps) {
       className={className}
       aria-hidden="true"
     >
-      <rect width="40" height="40" rx="11" className="fill-zinc-900 dark:fill-zinc-100" />
+      <rect
+        width="40"
+        height="40"
+        rx="11"
+        className={isSplash ? 'fill-white' : 'fill-zinc-900 dark:fill-zinc-100'}
+      />
       <path
         d="M20 8L30.5 30H25.7L20 17.5L14.3 30H9.5L20 8Z"
-        className="fill-white dark:fill-zinc-950"
+        className={isSplash ? 'fill-zinc-950' : 'fill-white dark:fill-zinc-950'}
       />
       <path
         d="M11 25.5C14.2 22.8 17.1 22.8 20 24.4C22.9 26 25.8 26 29 23.3"

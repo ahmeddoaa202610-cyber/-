@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioLines,
-  Menu,
+  Equal,
   Moon,
+  MoreVertical,
   Pause,
   PhoneOff,
   Play,
-  Plus,
   Settings,
   Square,
+  SquarePen,
   Sun,
   Volume2,
   X,
@@ -48,7 +49,7 @@ import {
   formatPersonalVoiceMissingMessage,
   migrateVoiceSettings,
 } from './utils/voiceProfile';
-import { AHMED_AVATAR_URL, BrandLogo } from './components/BrandLogo';
+import { BrandLogo } from './components/BrandLogo';
 import { Composer } from './components/Composer';
 import { MessageItem, type SpeechStatus } from './components/MessageItem';
 import { SettingsModal } from './components/SettingsModal';
@@ -1300,6 +1301,55 @@ export default function App() {
     return null;
   }, [activeConversation]);
 
+  const [isSplashLoading, setIsSplashLoading] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('autostart') === '1') return false;
+    }
+    return true;
+  });
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const headerMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isSplashLoading) return;
+    const timer = setTimeout(() => {
+      setIsSplashLoading(false);
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [isSplashLoading]);
+
+  useEffect(() => {
+    if (!headerMenuOpen) return;
+    const handleClick = (e: MouseEvent) => {
+      if (headerMenuRef.current && !headerMenuRef.current.contains(e.target as Node)) {
+        setHeaderMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClick);
+    return () => document.removeEventListener('mousedown', handleClick);
+  }, [headerMenuOpen]);
+
+  if (isSplashLoading) {
+    return (
+      <div
+        data-testid="splash-screen"
+        className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black"
+      >
+        <div className="flex flex-col items-center gap-6">
+          <div className="flex h-24 w-24 items-center justify-center rounded-[24px] bg-white p-3 shadow-2xl">
+            <BrandLogo variant="splash" className="h-16 w-16" />
+          </div>
+          <div
+            role="status"
+            aria-label={strings.thinking}
+            className="h-7 w-7 animate-spin rounded-full border-2 border-zinc-800 border-t-purple-600"
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-white text-zinc-900 dark:bg-black dark:text-zinc-100">
       {/* Sidebar */}
@@ -1329,72 +1379,80 @@ export default function App() {
       />
 
       {/* Main Column */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        {/* Persistent Sticky Top Header with Ahmed Abou El Nile name (NO photo beside name) */}
-        <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-zinc-200/80 bg-white/95 px-3 backdrop-blur-md dark:border-zinc-900 dark:bg-black/95 sm:px-5">
-          <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex min-w-0 flex-1 flex-col bg-white dark:bg-black">
+        {/* Clean Header: Right (Circular Menu + Title), Left (Pill with New Chat + Three Dots) */}
+        <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-3 bg-white/95 px-3 backdrop-blur-md dark:bg-black/95 sm:px-5">
+          <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
               aria-label={strings.sidebarOpen}
-              className="rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-900 lg:hidden"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-zinc-200 bg-zinc-100 text-zinc-700 transition-colors hover:bg-zinc-200 dark:border-zinc-800 dark:bg-[#1C1C22] dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
-              <Menu className="h-5 w-5" />
+              <Equal className="h-5 w-5" />
             </button>
-            <h1 className="truncate text-base font-semibold tracking-tight text-zinc-950 dark:text-white whitespace-nowrap">
+            <h1 className="truncate text-base font-bold tracking-tight text-zinc-950 dark:text-white whitespace-nowrap">
               {strings.brandName}
             </h1>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() =>
-                updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
-              }
-              aria-label={strings.toggleTheme}
-              title={settings.theme === 'dark' ? strings.lightMode : strings.darkMode}
-              className="rounded-lg p-2 text-zinc-600 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            >
-              {settings.theme === 'dark' ? <Sun className="h-[18px] w-[18px]" /> : <Moon className="h-[18px] w-[18px]" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              aria-label={strings.settings}
-              title={strings.settings}
-              className="rounded-lg p-2 text-zinc-600 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            >
-              <Settings className="h-[18px] w-[18px]" />
-            </button>
+          <div className="relative flex shrink-0 items-center rounded-full border border-zinc-200 bg-zinc-100 p-0.5 dark:border-zinc-800 dark:bg-[#1C1C22]" ref={headerMenuRef}>
             <button
               type="button"
               onClick={handleNewChat}
               aria-label={strings.newChat}
               title={strings.newChat}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white whitespace-nowrap sm:hidden"
+              className="flex h-9 w-9 items-center justify-center rounded-full text-zinc-700 transition-colors hover:bg-zinc-200/80 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
-              <Plus className="h-4 w-4" />
+              <SquarePen className="h-[18px] w-[18px]" />
             </button>
+            <button
+              type="button"
+              onClick={() => setHeaderMenuOpen((prev) => !prev)}
+              aria-label={strings.moreOptions}
+              title={strings.moreOptions}
+              aria-expanded={headerMenuOpen}
+              aria-haspopup="menu"
+              className="flex h-9 w-9 items-center justify-center rounded-full text-zinc-700 transition-colors hover:bg-zinc-200/80 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <MoreVertical className="h-[18px] w-[18px]" />
+            </button>
+            {headerMenuOpen && (
+              <div
+                role="menu"
+                className="absolute top-12 end-0 z-30 min-w-[180px] overflow-hidden rounded-2xl border border-zinc-200 bg-white py-1.5 shadow-xl text-zinc-800 dark:border-zinc-800 dark:bg-[#1C1C20] dark:text-zinc-200"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setHeaderMenuOpen(false);
+                    updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' });
+                  }}
+                  className="flex w-full items-center gap-2.5 px-3.5 py-2 text-start text-xs font-medium transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                >
+                  {settings.theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                  <span>{settings.theme === 'dark' ? strings.lightMode : strings.darkMode}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setHeaderMenuOpen(false);
+                    setSettingsOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2.5 px-3.5 py-2 text-start text-xs font-medium transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                >
+                  <Settings className="h-4 w-4" />
+                  <span>{strings.settings}</span>
+                </button>
+              </div>
+            )}
           </div>
         </header>
 
-        {/* Chat area with fixed full-screen wallpaper behind messages & composer */}
-        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-          {/* Fixed Chat Wallpaper (does not scroll with messages) */}
-          <div
-            className="pointer-events-none absolute inset-0 z-0 overflow-hidden"
-            aria-hidden="true"
-          >
-            <img
-              src={AHMED_AVATAR_URL}
-              alt=""
-              referrerPolicy="no-referrer"
-              className="h-full w-full object-cover object-center"
-            />
-            {/* Translucent scrim keeps text and bubbles crisp while preserving the photo clearly */}
-            <div className="absolute inset-0 bg-white/65 dark:bg-black/50" />
-          </div>
+        {/* Clean Chat Area (broken wallpaper and frame removed) */}
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-white dark:bg-black">
 
           {/* Minimized Live Voice Call Bar (Return to Voice Mode or End Call) */}
           {voiceCallActive && !voiceModeVisible && (
@@ -1460,7 +1518,7 @@ export default function App() {
             </main>
 
             <div
-              className="relative z-10 shrink-0 bg-gradient-to-t from-white/80 via-white/35 to-transparent pt-1.5 dark:from-black/75 dark:via-black/30"
+              className="relative z-10 shrink-0 bg-white pt-1.5 dark:bg-black"
               style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
             >
               <Composer
@@ -1573,7 +1631,7 @@ export default function App() {
             )}
 
             <div
-              className="relative z-10 shrink-0 bg-gradient-to-t from-white/80 via-white/35 to-transparent pt-1.5 dark:from-black/75 dark:via-black/30"
+              className="relative z-10 shrink-0 bg-white pt-1.5 dark:bg-black"
               style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
             >
               <Composer

@@ -186,19 +186,19 @@ export function Sidebar({
 
   return (
     <>
-      {/* Mobile backdrop */}
+      {/* Backdrop */}
       {isOpen && (
         <button
           type="button"
           aria-label={strings.sidebarClose}
           onClick={onClose}
-          className="fixed inset-0 z-30 bg-black/50 backdrop-blur-[1px] lg:hidden"
+          className="fixed inset-0 z-30 bg-black/55 backdrop-blur-[1px]"
         />
       )}
 
       <aside
-        className={`fixed inset-y-0 start-0 z-40 flex w-[280px] flex-col border-e border-zinc-200 bg-zinc-50 transition-transform duration-200 ease-out dark:border-zinc-800/80 dark:bg-[#111115] lg:static lg:translate-x-0 ${
-          isOpen ? 'translate-x-0' : 'max-lg:ltr:-translate-x-full max-lg:rtl:translate-x-full'
+        className={`fixed inset-y-0 start-0 z-40 flex w-[280px] flex-col border-e border-zinc-200 bg-zinc-50 transition-transform duration-200 ease-out dark:border-zinc-800/80 dark:bg-[#111115] ${
+          isOpen ? 'translate-x-0' : 'ltr:-translate-x-full rtl:translate-x-full'
         }`}
       >
         {/* Brand header inside sidebar */}
@@ -213,7 +213,7 @@ export function Sidebar({
             type="button"
             onClick={onClose}
             aria-label={strings.sidebarClose}
-            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200 dark:text-zinc-400 dark:hover:bg-zinc-800 lg:hidden"
+            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200 dark:text-zinc-400 dark:hover:bg-zinc-800"
           >
             <X className="h-5 w-5" />
           </button>
