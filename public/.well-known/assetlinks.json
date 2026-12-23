@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "app.vercel.ahmed_abu_elnil.twa",
+    "sha256_cert_fingerprints": ["31:59:B5:E3:DB:8D:AD:C0:D3:91:D0:40:2B:16:6F:48:CA:89:2B:EB:62:2D:1C:53:C0:93:6A:1F:46:48:40:3F"]
+  }
+}]
