@@ -1492,19 +1492,7 @@ export default function App() {
                 />
               </div>
 
-              {/* Clean quick prompt suggestions */}
-              <div className="mt-5 grid w-full max-w-3xl grid-cols-1 gap-2 sm:grid-cols-2">
-                {(mode === 'image' ? strings.imagePrompts : strings.quickPrompts).map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    onClick={() => handleSubmit(prompt)}
-                    className="rounded-xl border border-zinc-200/80 bg-white/85 px-3.5 py-2.5 text-start text-xs leading-5 text-zinc-800 backdrop-blur-md transition-colors hover:bg-white dark:border-zinc-700/70 dark:bg-black/65 dark:text-zinc-200 dark:hover:bg-black/80"
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
+
             </div>
           </main>
         ) : (
