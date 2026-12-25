@@ -474,6 +474,10 @@ async function startServer() {
     const langParam = reqUrl.searchParams.get('lang') === 'en' ? 'en' : 'ar';
     const rawMemory = reqUrl.searchParams.get('memory') || '';
     const safeLiveMemory = rawMemory.trim() ? `\n\n${rawMemory.trim().slice(0, 600)}` : '';
+    const rawContext = reqUrl.searchParams.get('context') || '';
+    const safeLiveContext = rawContext.trim()
+      ? `\n\nسياق آخر رسائل من المحادثة الحالية:\n${rawContext.trim().slice(0, 1000)}`
+      : '';
     const resolvedVoice = resolveServerVoice(requestedVoice);
 
     let closed = false;
@@ -484,8 +488,8 @@ async function startServer() {
 
     const liveInstruction =
       langParam === 'ar'
-        ? `${CORE_IDENTITY_INSTRUCTION}${safeLiveMemory}\n\nملاحظة مهمة للمحادثة الصوتية المباشرة: اتكلم بنبرة شاب مصري دافئة، طبيعية، وودودة باللهجة المصرية العامية وبسرعة متوسطة مريحة، بعيداً عن الإحساس الآلي، وبدون رموز أو تنسيق Markdown.`
-        : `${CORE_IDENTITY_INSTRUCTION}${safeLiveMemory}\n\nVoice mode note: Speak softly, calmly, warmly, and naturally at a comfortable medium pace without Markdown formatting.`;
+        ? `${CORE_IDENTITY_INSTRUCTION}${safeLiveMemory}${safeLiveContext}\n\nملاحظة مهمة للمحادثة الصوتية المباشرة: اتكلم بنبرة شاب مصري دافئة، طبيعية، وودودة باللهجة المصرية العامية وبسرعة متوسطة مريحة، بعيداً عن الإحساس الآلي، وبدون رموز أو تنسيق Markdown.`
+        : `${CORE_IDENTITY_INSTRUCTION}${safeLiveMemory}${safeLiveContext}\n\nVoice mode note: Speak softly, calmly, warmly, and naturally at a comfortable medium pace without Markdown formatting.`;
 
     const liveVoiceConfig = { prebuiltVoiceConfig: { voiceName: resolvedVoice.voiceId } };
 
@@ -532,9 +536,14 @@ async function startServer() {
             }
           },
           onerror: (err: unknown) => {
-            const msg = err instanceof Error ? err.message : 'Live session error';
-            console.warn('[live] error:', msg);
-            sendJson({ type: 'error', message: msg });
+            console.warn('[live] error:', err instanceof Error ? err.message : String(err));
+            sendJson({
+              type: 'error',
+              message:
+                langParam === 'ar'
+                  ? 'في ضغط دلوقتي، جرّب تاني بعد شوية'
+                  : 'Things are busy right now, please try again in a moment.',
+            });
           },
           onclose: (event: { code?: number; reason?: string }) => {
             if (!closed) {
@@ -557,14 +566,13 @@ async function startServer() {
         return session;
       })
       .catch((err: unknown) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        console.warn('[live] connect failed:', msg);
+        console.warn('[live] connect failed:', err instanceof Error ? err.message : String(err));
         sendJson({
           type: 'error',
           message:
             langParam === 'ar'
-              ? `تعذّر الاتصال بخدمة المحادثة الصوتية المباشرة: ${msg}`
-              : `Could not connect to Gemini Live Voice: ${msg}`,
+              ? 'في ضغط دلوقتي، جرّب تاني بعد شوية'
+              : 'Things are busy right now, please try again in a moment.',
         });
         clientWs.close();
         return null;

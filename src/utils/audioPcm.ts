@@ -46,6 +46,24 @@ export function base64Int16ToFloat32(base64: string): Float32Array {
   return float32;
 }
 
+export function resampleTo16k(samples: Float32Array, inputSampleRate: number): Float32Array {
+  if (inputSampleRate === 16000 || samples.length === 0) {
+    return samples;
+  }
+  const targetSampleRate = 16000;
+  const ratio = inputSampleRate / targetSampleRate;
+  const newLength = Math.max(1, Math.round(samples.length / ratio));
+  const result = new Float32Array(newLength);
+  for (let i = 0; i < newLength; i += 1) {
+    const origIndex = i * ratio;
+    const indexFloor = Math.floor(origIndex);
+    const indexCeil = Math.min(samples.length - 1, indexFloor + 1);
+    const fraction = origIndex - indexFloor;
+    result[i] = samples[indexFloor] * (1 - fraction) + samples[indexCeil] * fraction;
+  }
+  return result;
+}
+
 export function calculateRms(samples: Float32Array): number {
   if (samples.length === 0) return 0;
   let sumSq = 0;

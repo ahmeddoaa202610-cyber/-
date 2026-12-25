@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AppSettings, ChatMessage, Language } from '../types';
-import { calculateRms } from '../utils/audioPcm';
+import { base64Int16ToFloat32, calculateRms, float32ToInt16Base64, resampleTo16k } from '../utils/audioPcm';
 import { stripMarkdownForSpeech } from '../utils/chatLogic';
 
 type LiveStatus = 'connecting' | 'listening' | 'thinking' | 'speaking' | 'muted';
@@ -52,7 +52,7 @@ export function VoiceModeOverlay({
   history,
   sharedAudioElRef,
 }: VoiceModeOverlayProps) {
-  const [status, setStatus] = useState<LiveStatus>('listening');
+  const [status, setStatus] = useState<LiveStatus>('connecting');
   const [isMicMuted, setIsMicMuted] = useState(false);
   const [isSpeakerMuted, setIsSpeakerMuted] = useState(false);
   const [level, setLevel] = useState(0);
@@ -61,27 +61,34 @@ export function VoiceModeOverlay({
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
   const [typedInput, setTypedInput] = useState('');
 
-  const turnRecorderRef = useRef<MediaRecorder | null>(null);
-  const turnChunksRef = useRef<BlobPart[]>([]);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const vadCtxRef = useRef<AudioContext | null>(null);
-  const vadRafRef = useRef<number | null>(null);
-  const pulseRafRef = useRef<number | null>(null);
-  const speechDetectedRef = useRef(false);
-  const speechStartedAtRef = useRef(0);
-  const lastVoiceAtRef = useRef(0);
-  const processingTurnRef = useRef(false);
+  // WebSocket for Gemini Live API
+  const wsRef = useRef<WebSocket | null>(null);
+  const wsReadyRef = useRef(false);
 
+  // Web Audio Contexts
+  const micCtxRef = useRef<AudioContext | null>(null);
+  const playbackCtxRef = useRef<AudioContext | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const scriptProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const silentGainRef = useRef<GainNode | null>(null);
+  const playbackGainRef = useRef<GainNode | null>(null);
+
+  // Playback queue & scheduling
+  const nextPlayTimeRef = useRef<number>(0);
+  const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
+  const turnEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Turn transcripts accumulation
+  const currentUserTurnRef = useRef('');
+  const currentAssistantTurnRef = useRef('');
+
+  // Status & settings refs for callbacks
   const micMutedRef = useRef(false);
   const speakerMutedRef = useRef(false);
-  const statusRef = useRef<LiveStatus>('listening');
+  const statusRef = useRef<LiveStatus>('connecting');
   const historyRef = useRef<ChatMessage[]>(history);
   const onSyncVoiceTurnRef = useRef(onSyncVoiceTurn);
-  const startTurnCaptureRef = useRef<(() => void) | null>(null);
-  const activeAbortRef = useRef<AbortController | null>(null);
-  const submitVoiceTurnRef = useRef<
-    (payload: { audioBase64?: string; mimeType?: string; text?: string }) => Promise<void>
-  >(async () => {});
+  const pulseRafRef = useRef<number | null>(null);
 
   historyRef.current = history;
   onSyncVoiceTurnRef.current = onSyncVoiceTurn;
@@ -92,6 +99,9 @@ export function VoiceModeOverlay({
 
   useEffect(() => {
     speakerMutedRef.current = isSpeakerMuted;
+    if (playbackGainRef.current) {
+      playbackGainRef.current.gain.value = isSpeakerMuted ? 0 : 1;
+    }
     if (sharedAudioElRef.current) {
       sharedAudioElRef.current.muted = isSpeakerMuted;
     }
@@ -105,68 +115,28 @@ export function VoiceModeOverlay({
   }, [status]);
 
   const stopAllPlayback = useCallback(() => {
+    if (turnEndTimerRef.current) {
+      clearTimeout(turnEndTimerRef.current);
+      turnEndTimerRef.current = null;
+    }
+    for (const src of activeSourcesRef.current) {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    activeSourcesRef.current = [];
+    if (playbackCtxRef.current) {
+      nextPlayTimeRef.current = playbackCtxRef.current.currentTime;
+    }
     if (pulseRafRef.current !== null) {
       cancelAnimationFrame(pulseRafRef.current);
       pulseRafRef.current = null;
     }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
-    }
-    const audio = sharedAudioElRef.current;
-    if (audio) {
-      audio.onplay = null;
-      audio.onended = null;
-      audio.onerror = null;
-      audio.pause();
-      try {
-        audio.currentTime = 0;
-      } catch {
-        // ignore if unloaded
-      }
-    }
-  }, [sharedAudioElRef]);
-
-  const teardown = useCallback(() => {
-    activeAbortRef.current?.abort();
-    activeAbortRef.current = null;
-    stopAllPlayback();
-
-    if (vadRafRef.current !== null) {
-      cancelAnimationFrame(vadRafRef.current);
-      vadRafRef.current = null;
-    }
-    if (turnRecorderRef.current && turnRecorderRef.current.state !== 'inactive') {
-      try {
-        turnRecorderRef.current.onstop = null;
-        turnRecorderRef.current.stop();
-      } catch {
-        // ignore
-      }
-      turnRecorderRef.current = null;
-    }
-    if (vadCtxRef.current) {
-      vadCtxRef.current.close().catch(() => {});
-      vadCtxRef.current = null;
-    }
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
-      mediaStreamRef.current = null;
-    }
-    processingTurnRef.current = false;
-    speechDetectedRef.current = false;
-    startTurnCaptureRef.current = null;
-  }, [stopAllPlayback]);
-
-  const finishSpeakingTurn = useCallback(() => {
-    if (pulseRafRef.current !== null) {
-      cancelAnimationFrame(pulseRafRef.current);
-      pulseRafRef.current = null;
-    }
-    processingTurnRef.current = false;
-    setLevel(0);
-    setStatus(micMutedRef.current ? 'muted' : 'listening');
-    if (!micMutedRef.current) {
-      startTurnCaptureRef.current?.();
     }
   }, []);
 
@@ -176,12 +146,13 @@ export function VoiceModeOverlay({
     }
     const tick = () => {
       if (statusRef.current !== 'speaking') return;
-      setLevel(0.25 + Math.abs(Math.sin(performance.now() / 140)) * 0.55);
+      setLevel(0.25 + Math.abs(Math.sin(performance.now() / 130)) * 0.55);
       pulseRafRef.current = requestAnimationFrame(tick);
     };
     pulseRafRef.current = requestAnimationFrame(tick);
   }, []);
 
+  // Web Speech synthesis fallback
   const speakFallbackWithBrowser = useCallback(
     (text: string): boolean => {
       if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
@@ -208,164 +179,257 @@ export function VoiceModeOverlay({
         setStatus('speaking');
         startSpeakingPulse();
       };
-      utterance.onend = () => finishSpeakingTurn();
-      utterance.onerror = () => finishSpeakingTurn();
+      utterance.onend = () => {
+        if (pulseRafRef.current !== null) {
+          cancelAnimationFrame(pulseRafRef.current);
+          pulseRafRef.current = null;
+        }
+        setLevel(0);
+        setStatus(micMutedRef.current ? 'muted' : 'listening');
+      };
+      utterance.onerror = () => {
+        if (pulseRafRef.current !== null) {
+          cancelAnimationFrame(pulseRafRef.current);
+          pulseRafRef.current = null;
+        }
+        setLevel(0);
+        setStatus(micMutedRef.current ? 'muted' : 'listening');
+      };
 
       setStatus('speaking');
       startSpeakingPulse();
       window.speechSynthesis.speak(utterance);
       return true;
     },
-    [finishSpeakingTurn, speechRate, startSpeakingPulse]
+    [speechRate, startSpeakingPulse]
   );
 
-  const submitVoiceTurn = useCallback(
-    async (payload: { audioBase64?: string; mimeType?: string; text?: string }) => {
-      if (processingTurnRef.current) return;
-      processingTurnRef.current = true;
-      setStatus('thinking');
-      setNoticeMessage(null);
-      setLevel(0.15);
-
-      const controller = new AbortController();
-      activeAbortRef.current = controller;
-
+  // Play an incoming 24kHz raw PCM base64 chunk
+  const playLiveAudioChunk = useCallback(
+    (base64Chunk: string) => {
+      if (speakerMutedRef.current) return;
       try {
-        const recentHistory = historyRef.current
-          .filter((m) => !m.error && m.type === 'text' && m.content.trim().length > 0)
-          .slice(-10)
-          .map((m) => ({
-            role: m.role,
-            type: m.type,
-            content: m.content,
-          }));
+        const float32Samples = base64Int16ToFloat32(base64Chunk);
+        if (float32Samples.length === 0) return;
 
-        const res = await fetch('/api/voice/turn', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            ...payload,
-            language,
-            voice,
-            memoryContext,
-            history: recentHistory,
-          }),
-        });
+        let ctx = playbackCtxRef.current;
+        if (!ctx || ctx.state === 'closed') {
+          const AudioContextClass = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          ctx = new AudioContextClass();
+          playbackCtxRef.current = ctx;
+          const gain = ctx.createGain();
+          gain.gain.value = speakerMutedRef.current ? 0 : 1;
+          gain.connect(ctx.destination);
+          playbackGainRef.current = gain;
+          nextPlayTimeRef.current = ctx.currentTime;
+        }
 
-        const data = (await res.json().catch(() => ({}))) as {
-          userTranscript?: string;
-          assistantText?: string;
-          audioDataUrl?: string | null;
-          silent?: boolean;
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+
+        const buffer = ctx.createBuffer(1, float32Samples.length, 24000);
+        buffer.getChannelData(0).set(float32Samples);
+
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        if (playbackGainRef.current) {
+          source.connect(playbackGainRef.current);
+        } else {
+          source.connect(ctx.destination);
+        }
+
+        const now = ctx.currentTime;
+        const startTime = Math.max(now + 0.015, nextPlayTimeRef.current);
+        source.start(startTime);
+        nextPlayTimeRef.current = startTime + buffer.duration;
+
+        activeSourcesRef.current.push(source);
+        source.onended = () => {
+          activeSourcesRef.current = activeSourcesRef.current.filter((s) => s !== source);
         };
 
-        if (data.silent) {
-          finishSpeakingTurn();
-          return;
+        if (statusRef.current !== 'speaking') {
+          setStatus('speaking');
+          startSpeakingPulse();
         }
 
-        if (data.userTranscript) setUserTranscript(data.userTranscript);
-        if (data.assistantText) setAssistantTranscript(data.assistantText);
-        if (data.userTranscript && data.assistantText) {
-          onSyncVoiceTurnRef.current(data.userTranscript, data.assistantText);
+        // Reschedule completion timer
+        if (turnEndTimerRef.current) {
+          clearTimeout(turnEndTimerRef.current);
         }
+        const remainingDelayMs = Math.max(150, (nextPlayTimeRef.current - now) * 1000 + 100);
+        turnEndTimerRef.current = setTimeout(() => {
+          if (statusRef.current === 'speaking') {
+            if (pulseRafRef.current !== null) {
+              cancelAnimationFrame(pulseRafRef.current);
+              pulseRafRef.current = null;
+            }
+            setLevel(0);
+            setStatus(micMutedRef.current ? 'muted' : 'listening');
+          }
+        }, remainingDelayMs);
+      } catch (err) {
+        console.warn('[playLiveAudioChunk] error:', err);
+      }
+    },
+    [startSpeakingPulse]
+  );
 
-        if (!res.ok || !data.assistantText) {
+  // Teardown all resources
+  const teardown = useCallback(() => {
+    stopAllPlayback();
+
+    if (wsRef.current) {
+      wsRef.current.onopen = null;
+      wsRef.current.onmessage = null;
+      wsRef.current.onerror = null;
+      wsRef.current.onclose = null;
+      try {
+        wsRef.current.close();
+      } catch {
+        // ignore
+      }
+      wsRef.current = null;
+    }
+    wsReadyRef.current = false;
+
+    if (scriptProcessorRef.current) {
+      try {
+        scriptProcessorRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      scriptProcessorRef.current = null;
+    }
+
+    if (silentGainRef.current) {
+      try {
+        silentGainRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      silentGainRef.current = null;
+    }
+
+    if (micCtxRef.current) {
+      micCtxRef.current.close().catch(() => {});
+      micCtxRef.current = null;
+    }
+
+    if (playbackCtxRef.current) {
+      playbackCtxRef.current.close().catch(() => {});
+      playbackCtxRef.current = null;
+    }
+
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+  }, [stopAllPlayback]);
+
+  // Connect live session and microphone
+  useEffect(() => {
+    if (!isActive) {
+      teardown();
+      return;
+    }
+
+    let isCancelled = false;
+    setStatus('connecting');
+    setNoticeMessage(null);
+    setUserTranscript('');
+    setAssistantTranscript('');
+    currentUserTurnRef.current = '';
+    currentAssistantTurnRef.current = '';
+    setLevel(0);
+
+    // Context from recent conversation
+    const recentChatSlice = historyRef.current
+      .filter((m) => !m.error && m.type === 'text' && m.content.trim().length > 0)
+      .slice(-6)
+      .map((m) => `${m.role === 'user' ? 'المستخدم' : 'أحمد'}: ${m.content.trim().slice(0, 150)}`)
+      .join('\n');
+
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const params = new URLSearchParams({
+      voice,
+      lang: language,
+      memory: memoryContext || '',
+      context: recentChatSlice,
+    });
+    const wsUrl = `${protocol}//${window.location.host}/api/live?${params.toString()}`;
+
+    const ws = new WebSocket(wsUrl);
+    wsRef.current = ws;
+
+    ws.onopen = () => {
+      if (isCancelled) return;
+      wsReadyRef.current = true;
+    };
+
+    ws.onmessage = (event) => {
+      if (isCancelled) return;
+      try {
+        const data = JSON.parse(event.data);
+
+        if (data.type === 'ready') {
+          setStatus('listening');
+          setNoticeMessage(null);
+        } else if (data.type === 'input_transcript') {
+          const text = data.text || '';
+          currentUserTurnRef.current += text;
+          setUserTranscript(currentUserTurnRef.current);
+          setStatus('thinking');
+        } else if (data.type === 'output_transcript') {
+          const text = data.text || '';
+          currentAssistantTurnRef.current += text;
+          setAssistantTranscript(currentAssistantTurnRef.current);
+        } else if (data.type === 'audio' && data.audio) {
+          playLiveAudioChunk(data.audio);
+        } else if (data.type === 'interrupted') {
+          stopAllPlayback();
+          currentAssistantTurnRef.current = '';
+          setAssistantTranscript('');
+          setStatus(micMutedRef.current ? 'muted' : 'listening');
+          setLevel(0);
+        } else if (data.type === 'turn_complete') {
+          const uText = currentUserTurnRef.current.trim();
+          const aText = currentAssistantTurnRef.current.trim();
+          if (uText && aText) {
+            onSyncVoiceTurnRef.current(uText, aText);
+          }
+          currentUserTurnRef.current = '';
+          currentAssistantTurnRef.current = '';
+        } else if (data.type === 'error') {
           setNoticeMessage(
             language === 'ar'
               ? 'في ضغط دلوقتي، جرّب تاني بعد شوية'
               : 'Things are busy right now, please try again in a moment.'
           );
-          finishSpeakingTurn();
-          return;
         }
-
-        if (data.audioDataUrl) {
-          const audio = sharedAudioElRef.current || new Audio();
-          sharedAudioElRef.current = audio;
-          audio.muted = speakerMutedRef.current;
-          audio.playbackRate = speechRate;
-          audio.src = data.audioDataUrl;
-
-          audio.onplay = () => {
-            setStatus('speaking');
-            startSpeakingPulse();
-          };
-          audio.onended = () => finishSpeakingTurn();
-          audio.onerror = () => {
-            if (!speakFallbackWithBrowser(data.assistantText || '')) {
-              finishSpeakingTurn();
-            }
-          };
-
-          try {
-            await audio.play();
-            return;
-          } catch {
-            if (speakFallbackWithBrowser(data.assistantText)) {
-              return;
-            }
-            finishSpeakingTurn();
-            return;
-          }
-        }
-
-        if (!speakFallbackWithBrowser(data.assistantText)) {
-          finishSpeakingTurn();
-        }
-      } catch (err) {
-        if ((err as Error).name === 'AbortError') return;
-        setNoticeMessage(
-          language === 'ar'
-            ? 'في ضغط دلوقتي، جرّب تاني بعد شوية'
-            : 'Things are busy right now, please try again in a moment.'
-        );
-        finishSpeakingTurn();
-      } finally {
-        if (activeAbortRef.current === controller) {
-          activeAbortRef.current = null;
-        }
+      } catch {
+        // ignore parse error
       }
-    },
-    [
-      finishSpeakingTurn,
-      language,
-      memoryContext,
-      sharedAudioElRef,
-      speakFallbackWithBrowser,
-      speechRate,
-      startSpeakingPulse,
-      voice,
-    ]
-  );
+    };
 
-  submitVoiceTurnRef.current = submitVoiceTurn;
+    ws.onerror = () => {
+      if (isCancelled) return;
+      setNoticeMessage(
+        language === 'ar'
+          ? 'في ضغط دلوقتي، جرّب تاني بعد شوية'
+          : 'Things are busy right now, please try again in a moment.'
+      );
+    };
 
-  const teardownRef = useRef(teardown);
-  teardownRef.current = teardown;
+    ws.onclose = () => {
+      if (isCancelled) return;
+      wsReadyRef.current = false;
+    };
 
-  useEffect(() => {
-    if (!isActive) {
-      teardownRef.current();
-      return;
-    }
-
-    let cancelled = false;
-    setStatus('connecting');
-    setNoticeMessage(null);
-    setUserTranscript('');
-    setAssistantTranscript('');
-    setIsMicMuted(false);
-    setLevel(0);
-
-    async function startVoiceTurnLoop() {
-      const hasMicApi =
-        typeof navigator !== 'undefined' &&
-        Boolean(navigator.mediaDevices?.getUserMedia) &&
-        typeof MediaRecorder !== 'undefined';
-
-      if (!hasMicApi) {
+    // Initialize Microphone with continuous streaming
+    async function initMicrophone() {
+      if (!navigator.mediaDevices?.getUserMedia) {
         setIsMicMuted(true);
         setStatus('muted');
         return;
@@ -377,163 +441,116 @@ export function VoiceModeOverlay({
             channelCount: 1,
             echoCancellation: true,
             noiseSuppression: true,
+            autoGainControl: true,
           },
         });
-        if (cancelled) {
+
+        if (isCancelled) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
         mediaStreamRef.current = stream;
 
-        const vadCtx = new AudioContext();
-        vadCtxRef.current = vadCtx;
-        if (vadCtx.state === 'suspended') await vadCtx.resume();
-        const source = vadCtx.createMediaStreamSource(stream);
-        const analyser = vadCtx.createAnalyser();
-        analyser.fftSize = 1024;
-        source.connect(analyser);
-        const timeData = new Float32Array(analyser.fftSize);
+        const AudioContextClass =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const micCtx = new AudioContextClass();
+        micCtxRef.current = micCtx;
 
-        const candidateMimes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', ''];
-        const chosenMime =
-          candidateMimes.find((m) => !m || MediaRecorder.isTypeSupported(m)) || '';
+        if (micCtx.state === 'suspended') {
+          await micCtx.resume();
+        }
 
-        const startCapture = () => {
-          if (cancelled || micMutedRef.current || processingTurnRef.current) return;
-          if (turnRecorderRef.current && turnRecorderRef.current.state !== 'inactive') return;
+        const sourceNode = micCtx.createMediaStreamSource(stream);
 
-          const recorder = chosenMime
-            ? new MediaRecorder(stream, { mimeType: chosenMime })
-            : new MediaRecorder(stream);
-          turnChunksRef.current = [];
-          speechDetectedRef.current = false;
-          speechStartedAtRef.current = 0;
-          lastVoiceAtRef.current = 0;
+        // ScriptProcessor with 2048 buffer (~42ms at 48kHz, ~130ms at 16kHz)
+        const processor = micCtx.createScriptProcessor(2048, 1, 1);
+        scriptProcessorRef.current = processor;
 
-          recorder.ondataavailable = (ev) => {
-            if (ev.data && ev.data.size > 0) {
-              turnChunksRef.current.push(ev.data);
-            }
-          };
-          recorder.onstop = async () => {
-            turnRecorderRef.current = null;
-            if (cancelled || !speechDetectedRef.current) return;
+        // Silent sink to ensure mobile PWA doesn't throttle or pause the audio clock
+        const silentGain = micCtx.createGain();
+        silentGain.gain.value = 0;
+        silentGainRef.current = silentGain;
 
-            const blob = new Blob(turnChunksRef.current, {
-              type: recorder.mimeType || 'audio/webm',
-            });
-            turnChunksRef.current = [];
-            if (blob.size < 600) {
-              if (!micMutedRef.current && !processingTurnRef.current) {
-                startCapture();
-              }
-              return;
-            }
+        sourceNode.connect(processor);
+        processor.connect(silentGain);
+        silentGain.connect(micCtx.destination);
 
-            const dataUrl = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(String(reader.result));
-              reader.onerror = () => reject(new Error('Failed to read recorded turn'));
-              reader.readAsDataURL(blob);
-            });
-            const commaIdx = dataUrl.indexOf(',');
-            const audioBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
-            await submitVoiceTurnRef.current({
-              audioBase64,
-              mimeType: (recorder.mimeType || 'audio/webm').split(';')[0],
-            });
-          };
+        processor.onaudioprocess = (e) => {
+          if (isCancelled) return;
 
-          turnRecorderRef.current = recorder;
-          recorder.start(200);
-        };
+          const inputData = e.inputBuffer.getChannelData(0);
+          const rms = calculateRms(inputData);
 
-        startTurnCaptureRef.current = startCapture;
-        setStatus('listening');
-        startCapture();
-
-        const monitorAudio = () => {
-          if (cancelled) return;
-          if (
-            statusRef.current === 'listening' &&
-            !micMutedRef.current &&
-            !processingTurnRef.current
-          ) {
-            analyser.getFloatTimeDomainData(timeData);
-            const rms = calculateRms(timeData);
-            setLevel(Math.min(1, rms * 5));
-
-            const now = performance.now();
-            if (rms > 0.025) {
-              if (!speechDetectedRef.current) {
-                speechDetectedRef.current = true;
-                speechStartedAtRef.current = now;
-              }
-              lastVoiceAtRef.current = now;
-            } else if (
-              speechDetectedRef.current &&
-              now - speechStartedAtRef.current > 450 &&
-              now - lastVoiceAtRef.current > 1200
-            ) {
-              if (turnRecorderRef.current && turnRecorderRef.current.state === 'recording') {
-                turnRecorderRef.current.stop();
-              }
-            }
+          // Update orb level if user is speaking
+          if (statusRef.current === 'listening' && !micMutedRef.current) {
+            setLevel(Math.min(1, rms * 5.5));
           }
-          vadRafRef.current = requestAnimationFrame(monitorAudio);
+
+          // If mic is muted or assistant is actively speaking, don't stream to prevent echo
+          if (micMutedRef.current || statusRef.current === 'speaking') {
+            return;
+          }
+
+          // Resample to 16kHz for Gemini Live
+          const resampled16k = resampleTo16k(inputData, micCtx.sampleRate);
+          const base64Pcm = float32ToInt16Base64(resampled16k);
+
+          // Send over active WebSocket
+          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && base64Pcm) {
+            wsRef.current.send(JSON.stringify({ audio: base64Pcm }));
+          }
         };
-        vadRafRef.current = requestAnimationFrame(monitorAudio);
-      } catch {
-        if (cancelled) return;
-        // Keep Voice Mode usable via text input and auto-played AI voice even if mic is unavailable/blocked
+      } catch (err) {
+        console.warn('[initMicrophone] failed:', err);
+        if (isCancelled) return;
         setIsMicMuted(true);
         setStatus('muted');
       }
     }
 
-    startVoiceTurnLoop();
+    initMicrophone();
 
     return () => {
-      cancelled = true;
-      teardownRef.current();
+      isCancelled = true;
+      teardown();
     };
-  }, [isActive]);
+  }, [isActive, language, memoryContext, playLiveAudioChunk, stopAllPlayback, teardown, voice]);
 
+  // Handle typing inside voice mode
   const handleTypedSubmit = (e: FormEvent) => {
     e.preventDefault();
     const text = typedInput.trim();
     if (!text) return;
 
-    if (sharedAudioElRef.current && sharedAudioElRef.current.paused) {
-      try {
-        sharedAudioElRef.current.muted = true;
-        sharedAudioElRef.current.play().catch(() => {});
-      } catch {
-        // ignore
-      }
-    }
-
     setUserTranscript(text);
+    currentUserTurnRef.current = text;
+    currentAssistantTurnRef.current = '';
+    setAssistantTranscript('');
     setTypedInput('');
+    setStatus('thinking');
+    stopAllPlayback();
 
-    if (turnRecorderRef.current && turnRecorderRef.current.state === 'recording') {
-      speechDetectedRef.current = false;
-      try {
-        turnRecorderRef.current.stop();
-      } catch {
-        // ignore
-      }
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'text', text }));
+    } else {
+      // Fallback: speak with browser if live connection is interrupted
+      setNoticeMessage(
+        language === 'ar'
+          ? 'في ضغط دلوقتي، جرّب تاني بعد شوية'
+          : 'Things are busy right now, please try again in a moment.'
+      );
+      speakFallbackWithBrowser(text);
     }
-    submitVoiceTurn({ text });
   };
 
   if (!isActive || !isVisible) return null;
 
   const orbScale =
     status === 'speaking'
-      ? 1 + level * 0.2
+      ? 1 + level * 0.22
       : status === 'listening'
-        ? 1 + level * 0.1
+        ? 1 + level * 0.12
         : status === 'thinking'
           ? 0.96
           : 1;
@@ -575,7 +592,7 @@ export function VoiceModeOverlay({
       aria-modal="true"
       aria-label={language === 'ar' ? 'المحادثة الصوتية المباشرة' : 'Live Voice Conversation'}
     >
-      {/* Top Minimal Control Bar (NO voice dropdown) */}
+      {/* Top Minimal Control Bar (NO voice dropdown, pure clean layout) */}
       <div className="flex w-full items-center justify-between gap-3 px-4 pt-1 sm:px-6">
         <div className="flex items-center gap-2">
           {/* Back to text chat (preserves same conversation & active voice call) */}
@@ -627,7 +644,11 @@ export function VoiceModeOverlay({
               type="button"
               onClick={() => {
                 stopAllPlayback();
-                finishSpeakingTurn();
+                if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                  wsRef.current.send(JSON.stringify({ type: 'interrupt' }));
+                }
+                setStatus(micMutedRef.current ? 'muted' : 'listening');
+                setLevel(0);
               }}
               aria-label={language === 'ar' ? 'مقاطعة الرد' : 'Interrupt response'}
               className="inline-flex h-10 items-center gap-1.5 rounded-full bg-zinc-900/90 px-3.5 text-xs font-medium text-white transition-colors hover:bg-zinc-800"
@@ -659,14 +680,11 @@ export function VoiceModeOverlay({
             onClick={() => {
               if (status === 'speaking') {
                 stopAllPlayback();
-                finishSpeakingTurn();
-              } else if (
-                status === 'listening' &&
-                turnRecorderRef.current &&
-                turnRecorderRef.current.state === 'recording'
-              ) {
-                speechDetectedRef.current = true;
-                turnRecorderRef.current.stop();
+                if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                  wsRef.current.send(JSON.stringify({ type: 'interrupt' }));
+                }
+                setStatus(micMutedRef.current ? 'muted' : 'listening');
+                setLevel(0);
               }
             }}
             aria-label={
@@ -758,16 +776,6 @@ export function VoiceModeOverlay({
                 const next = !prev;
                 if (status !== 'connecting') {
                   setStatus(next ? 'muted' : 'listening');
-                }
-                if (next && turnRecorderRef.current?.state === 'recording') {
-                  speechDetectedRef.current = false;
-                  try {
-                    turnRecorderRef.current.stop();
-                  } catch {
-                    // ignore
-                  }
-                } else if (!next && !processingTurnRef.current) {
-                  setTimeout(() => startTurnCaptureRef.current?.(), 50);
                 }
                 return next;
               });
