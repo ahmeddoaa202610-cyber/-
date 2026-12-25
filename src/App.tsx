@@ -47,6 +47,7 @@ import {
   SILENT_WAV_DATA_URI,
   migrateVoiceSettings,
 } from './utils/voiceProfile';
+import { getFullServerUrl } from './utils/apiConfig';
 import { AHMED_AVATAR_URL, BrandLogo, preloadCoreBrandAssets } from './components/BrandLogo';
 import { Composer } from './components/Composer';
 import { MessageItem, type SpeechStatus } from './components/MessageItem';
@@ -398,7 +399,7 @@ export default function App() {
         setSpeakingMessageId(message.id);
         setSpeechStatus('loading');
         try {
-          const res = await fetch('/api/tts', {
+          const res = await fetch(getFullServerUrl('/api/tts'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -516,7 +517,7 @@ export default function App() {
             const commaIdx = dataUrl.indexOf(',');
             const audioBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
 
-            const sttRes = await fetch('/api/stt', {
+            const sttRes = await fetch(getFullServerUrl('/api/stt'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -760,7 +761,7 @@ export default function App() {
       })();
 
       try {
-        const res = await fetch('/api/chat/stream', {
+        const res = await fetch(getFullServerUrl('/api/chat/stream'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
@@ -914,7 +915,7 @@ export default function App() {
       }
 
       try {
-        const res = await fetch('/api/images/generate', {
+        const res = await fetch(getFullServerUrl('/api/images/generate'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

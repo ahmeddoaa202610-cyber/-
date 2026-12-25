@@ -566,13 +566,15 @@ async function startServer() {
         return session;
       })
       .catch((err: unknown) => {
-        console.warn('[live] connect failed:', err instanceof Error ? err.message : String(err));
+        const errStr = err instanceof Error ? err.message : String(err);
+        console.warn('[live] connect failed:', errStr);
         sendJson({
           type: 'error',
           message:
             langParam === 'ar'
               ? 'في ضغط دلوقتي، جرّب تاني بعد شوية'
               : 'Things are busy right now, please try again in a moment.',
+          errorDetail: errStr,
         });
         clientWs.close();
         return null;
@@ -589,10 +591,23 @@ async function startServer() {
               });
             }
           });
+        } else if (msg.type === 'turn_end') {
+          sessionPromise.then((session: any) => {
+            if (session && !closed) {
+              try {
+                session.sendClientContent({ turnComplete: true });
+              } catch (err) {
+                console.warn('[live] sendClientContent turnComplete failed:', err);
+              }
+            }
+          });
         } else if (msg.type === 'text' && msg.text) {
           sessionPromise.then((session: any) => {
             if (session && !closed) {
-              session.sendRealtimeInput({ text: msg.text });
+              session.sendClientContent({
+                turns: [{ role: 'user', parts: [{ text: msg.text }] }],
+                turnComplete: true,
+              });
             }
           });
         }
