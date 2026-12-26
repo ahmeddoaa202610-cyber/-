@@ -22,6 +22,24 @@ import type {
   Conversation,
   ImageAspectRatio,
 } from './types';
+import { onAuthStateChanged, signOut, updateProfile, type User } from 'firebase/auth';
+import {
+  clearAllConversationsInFirestore,
+  clearUserMemoryInFirestore,
+  deleteConversationInFirestore,
+  deleteMessageInFirestore,
+  loadConversationMessagesFromFirestore,
+  loadOrCreateUserProfile,
+  loadUserConversationsFromFirestore,
+  loadUserMemoryFromFirestore,
+  renameConversationInFirestore,
+  saveUserMemoryToFirestore,
+  saveUserSettingsToFirestore,
+  syncConversationToFirestore,
+  updateMessageFeedbackInFirestore,
+} from './services/userFirestore';
+import { auth } from './firebase';
+import { AuthGate } from './components/AuthGate';
 import {
   DEFAULT_SETTINGS,
   addMessageToConversation,
@@ -29,7 +47,6 @@ import {
   deleteConversation,
   generateId,
   renameConversation,
-  sanitizeConversationsForStorage,
   stripMarkdownForSpeech,
   takeNextStreamSlice,
 } from './utils/chatLogic';
@@ -37,16 +54,10 @@ import { getStrings } from './utils/i18n';
 import {
   EMPTY_MEMORY,
   buildMemoryPromptBlock,
-  clearUserMemoryStorage,
-  loadUserMemory,
-  saveUserMemory,
   updateMemoryFromUserTurn,
   type UserMemory,
 } from './utils/memory';
-import {
-  SILENT_WAV_DATA_URI,
-  migrateVoiceSettings,
-} from './utils/voiceProfile';
+import { SILENT_WAV_DATA_URI } from './utils/voiceProfile';
 import { getFullServerUrl } from './utils/apiConfig';
 import { AHMED_AVATAR_URL, BrandLogo, preloadCoreBrandAssets } from './components/BrandLogo';
 import { Composer } from './components/Composer';
@@ -57,8 +68,11 @@ import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { VoiceModeOverlay } from './components/VoiceModeOverlay';
 
-const STORAGE_CONVS_KEY = 'aan_ai_conversations_v1';
-const STORAGE_SETTINGS_KEY = 'aan_ai_settings_v1';
+const LEGACY_STORAGE_KEYS = [
+  'aan_ai_conversations_v1',
+  'aan_ai_settings_v1',
+  'aan_ai_memory_v1',
+];
 const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 
 interface SpeechRecognitionAlternativeLike {
@@ -83,43 +97,26 @@ interface SpeechRecognitionLike {
   stop: () => void;
 }
 
-function loadSettings(): AppSettings {
+function clearLegacyLocalStorage(): void {
   try {
-    const raw = localStorage.getItem(STORAGE_SETTINGS_KEY);
-    if (!raw) return DEFAULT_SETTINGS;
-    return migrateVoiceSettings(JSON.parse(raw), DEFAULT_SETTINGS);
-  } catch {
-    return DEFAULT_SETTINGS;
-  }
-}
-
-function clearSavedConversations(): void {
-  try {
-    localStorage.removeItem(STORAGE_CONVS_KEY);
+    for (const key of LEGACY_STORAGE_KEYS) {
+      localStorage.removeItem(key);
+    }
   } catch {
     // ignore
   }
 }
 
 export default function App() {
-  const [settings, setSettings] = useState<AppSettings>(loadSettings);
-  const [conversations, setConversations] = useState<Conversation[]>(() => {
-    const initialSettings = loadSettings();
-    if (!initialSettings.saveChatHistory) {
-      clearSavedConversations();
-      return [];
-    }
-    try {
-      const raw = localStorage.getItem(STORAGE_CONVS_KEY);
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? (parsed as Conversation[]) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [userDataLoading, setUserDataLoading] = useState(false);
+  const [fatalError, setFatalError] = useState<Error | null>(null);
+
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [memory, setMemory] = useState<UserMemory>(loadUserMemory);
+  const [memory, setMemory] = useState<UserMemory>(EMPTY_MEMORY);
   const [isTestingVoice, setIsTestingVoice] = useState(false);
 
   const [input, setInput] = useState('');
@@ -153,6 +150,16 @@ export default function App() {
   const prevMsgCountRef = useRef(0);
   const baseDictationRef = useRef('');
 
+  const authEpochRef = useRef(0);
+  const knownCreatedConvIdsRef = useRef<Set<string>>(new Set());
+  const loadedConvIdsRef = useRef<Set<string>>(new Set());
+  const knownSavedMsgFingerprintsRef = useRef<Map<string, string>>(new Map());
+  const pendingSettingsSaveRef = useRef(false);
+  const pendingMemorySaveRef = useRef(false);
+  const settingsSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const memorySyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const convSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   speechStatusRef.current = speechStatus;
 
   const strings = useMemo(() => getStrings(settings.language), [settings.language]);
@@ -167,6 +174,105 @@ export default function App() {
     [conversations]
   );
 
+  // Clear legacy cross-user localStorage keys once at startup
+  useEffect(() => {
+    clearLegacyLocalStorage();
+  }, []);
+
+  // Firebase Auth Readiness Gate & per-user Firestore hydration
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      authEpochRef.current += 1;
+      const epoch = authEpochRef.current;
+
+      if (settingsSyncTimerRef.current) clearTimeout(settingsSyncTimerRef.current);
+      if (memorySyncTimerRef.current) clearTimeout(memorySyncTimerRef.current);
+      if (convSyncTimerRef.current) clearTimeout(convSyncTimerRef.current);
+      pendingSettingsSaveRef.current = false;
+      pendingMemorySaveRef.current = false;
+      knownCreatedConvIdsRef.current.clear();
+      loadedConvIdsRef.current.clear();
+      knownSavedMsgFingerprintsRef.current.clear();
+
+      if (!user) {
+        setFirebaseUser(null);
+        setSettings(DEFAULT_SETTINGS);
+        setConversations([]);
+        setActiveId(null);
+        setMemory(EMPTY_MEMORY);
+        setSettingsOpen(false);
+        setSidebarOpen(false);
+        setVoiceCallActive(false);
+        setVoiceModeVisible(false);
+        setUserDataLoading(false);
+        setAuthReady(true);
+        return;
+      }
+
+      setFirebaseUser(user);
+      setUserDataLoading(true);
+
+      try {
+        const [profileSettings, loadedMemory, loadedConvs] = await Promise.all([
+          loadOrCreateUserProfile(user, DEFAULT_SETTINGS),
+          loadUserMemoryFromFirestore(user.uid),
+          loadUserConversationsFromFirestore(user.uid),
+        ]);
+
+        if (authEpochRef.current !== epoch) return;
+
+        for (const c of loadedConvs) {
+          knownCreatedConvIdsRef.current.add(c.id);
+        }
+
+        setSettings(profileSettings);
+        setMemory(loadedMemory);
+        setConversations(profileSettings.saveChatHistory ? loadedConvs : []);
+        setActiveId(null);
+      } catch (err) {
+        if (authEpochRef.current !== epoch) return;
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      } finally {
+        if (authEpochRef.current === epoch) {
+          setUserDataLoading(false);
+          setAuthReady(true);
+        }
+      }
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  // Lazily load messages when selecting an existing Firestore conversation
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid || !activeId) return;
+    if (loadedConvIdsRef.current.has(activeId)) return;
+
+    let cancelled = false;
+    loadConversationMessagesFromFirestore(uid, activeId)
+      .then((msgs) => {
+        if (cancelled) return;
+        loadedConvIdsRef.current.add(activeId);
+        for (const m of msgs) {
+          const fp = `${m.content.length}:${m.type}:${m.feedback || ''}:${m.error ? 1 : 0}:${m.imageUrl ? m.imageUrl.length : 0}`;
+          knownSavedMsgFingerprintsRef.current.set(`${activeId}:${m.id}`, fp);
+        }
+        setConversations((prev) =>
+          prev.map((c) => (c.id === activeId ? { ...c, messages: msgs } : c))
+        );
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeId, firebaseUser?.uid]);
+
   // Sync theme, lang, and dir on <html>
   useEffect(() => {
     const root = document.documentElement;
@@ -175,37 +281,43 @@ export default function App() {
     root.dir = settings.language === 'ar' ? 'rtl' : 'ltr';
   }, [settings.theme, settings.language]);
 
-  // Persist settings
+  // Debounced per-user Settings sync to Firestore
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
-    } catch {
-      // Ignore storage errors
-    }
-  }, [settings]);
+    if (!authReady || !firebaseUser || !pendingSettingsSaveRef.current) return;
+    if (settingsSyncTimerRef.current) clearTimeout(settingsSyncTimerRef.current);
 
-  // Persist durable Long-Term Memory separately from chat transcripts
-  useEffect(() => {
-    saveUserMemory(memory);
-  }, [memory]);
-
-  // Respect saveChatHistory setting: only clear on exit if disabled
-  useEffect(() => {
-    if (!settings.saveChatHistory) {
-      clearSavedConversations();
-    }
-    const handleExit = () => {
-      if (!settings.saveChatHistory) {
-        clearSavedConversations();
+    settingsSyncTimerRef.current = setTimeout(() => {
+      pendingSettingsSaveRef.current = false;
+      saveUserSettingsToFirestore(firebaseUser, settings).catch((err) => {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      });
+      const trimmedName = settings.displayName.trim();
+      if (trimmedName && trimmedName !== (firebaseUser.displayName || '').trim()) {
+        updateProfile(firebaseUser, { displayName: trimmedName }).catch(() => {});
       }
-    };
-    window.addEventListener('pagehide', handleExit);
-    window.addEventListener('beforeunload', handleExit);
+    }, 600);
+
     return () => {
-      window.removeEventListener('pagehide', handleExit);
-      window.removeEventListener('beforeunload', handleExit);
+      if (settingsSyncTimerRef.current) clearTimeout(settingsSyncTimerRef.current);
     };
-  }, [settings.saveChatHistory]);
+  }, [authReady, firebaseUser, settings]);
+
+  // Debounced per-user Memory sync to Firestore
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !pendingMemorySaveRef.current) return;
+    if (memorySyncTimerRef.current) clearTimeout(memorySyncTimerRef.current);
+
+    memorySyncTimerRef.current = setTimeout(() => {
+      pendingMemorySaveRef.current = false;
+      saveUserMemoryToFirestore(firebaseUser.uid, memory).catch((err) => {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      });
+    }, 600);
+
+    return () => {
+      if (memorySyncTimerRef.current) clearTimeout(memorySyncTimerRef.current);
+    };
+  }, [authReady, firebaseUser, memory]);
 
   // Derive prompt memory context only when Memory feature is enabled
   const memoryContext = useMemo(
@@ -215,16 +327,34 @@ export default function App() {
 
   const welcomeSubtitle = strings.welcomeSubtitle;
 
-  // Persist current-session conversations when idle & saveChatHistory is enabled
+  // Persist completed user/assistant conversations to Firestore per-user when idle
   useEffect(() => {
-    if (isBusy || !settings.saveChatHistory) return;
-    try {
-      const sanitized = sanitizeConversationsForStorage(conversations);
-      localStorage.setItem(STORAGE_CONVS_KEY, JSON.stringify(sanitized));
-    } catch {
-      // Quota exceeded - keep running in memory
-    }
-  }, [conversations, isBusy, settings.saveChatHistory]);
+    if (!authReady || !firebaseUser || isBusy || !settings.saveChatHistory) return;
+    if (conversations.length === 0) return;
+
+    if (convSyncTimerRef.current) clearTimeout(convSyncTimerRef.current);
+    convSyncTimerRef.current = setTimeout(() => {
+      const syncAll = async () => {
+        for (const conv of conversations) {
+          if (conv.messages.length === 0) continue;
+          if (conv.messages.some((m) => m.isStreaming)) continue;
+          await syncConversationToFirestore(
+            firebaseUser.uid,
+            conv,
+            knownCreatedConvIdsRef.current,
+            knownSavedMsgFingerprintsRef.current
+          );
+        }
+      };
+      syncAll().catch((err) => {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      });
+    }, 350);
+
+    return () => {
+      if (convSyncTimerRef.current) clearTimeout(convSyncTimerRef.current);
+    };
+  }, [authReady, conversations, firebaseUser, isBusy, settings.saveChatHistory]);
 
   const handleChatScroll = useCallback(() => {
     const el = scrollContainerRef.current;
@@ -293,6 +423,7 @@ export default function App() {
   }, []);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    pendingSettingsSaveRef.current = true;
     setSettings((prev) => ({ ...prev, ...patch }));
   }, []);
 
@@ -824,6 +955,7 @@ export default function App() {
       return activeId;
     }
     const created = createConversation(strings.newChat);
+    loadedConvIdsRef.current.add(created.id);
     setConversations((prev) => [created, ...prev]);
     setActiveId(created.id);
     return created.id;
@@ -1142,11 +1274,8 @@ export default function App() {
       const convId = ensureConversation();
       // Update durable Long-Term Memory only when Memory setting is enabled
       if (text && settings.memoryEnabled) {
-        setMemory((prev) => {
-          const next = updateMemoryFromUserTurn(prev, text);
-          saveUserMemory(next);
-          return next;
-        });
+        pendingMemorySaveRef.current = true;
+        setMemory((prev) => updateMemoryFromUserTurn(prev, text));
       }
       const userMsg: ChatMessage = {
         id: generateId(),
@@ -1210,11 +1339,8 @@ export default function App() {
 
       const convId = ensureConversation();
       if (cleanUser && settings.memoryEnabled) {
-        setMemory((prev) => {
-          const next = updateMemoryFromUserTurn(prev, cleanUser);
-          saveUserMemory(next);
-          return next;
-        });
+        pendingMemorySaveRef.current = true;
+        setMemory((prev) => updateMemoryFromUserTurn(prev, cleanUser));
       }
 
       const now = Date.now();
@@ -1354,8 +1480,16 @@ export default function App() {
               }
         )
       );
+      if (
+        firebaseUser &&
+        knownSavedMsgFingerprintsRef.current.has(`${activeId}:${messageId}`)
+      ) {
+        updateMessageFeedbackInFirestore(firebaseUser.uid, activeId, messageId, feedback).catch(
+          () => {}
+        );
+      }
     },
-    [activeId]
+    [activeId, firebaseUser]
   );
 
   const handleDeleteMessage = useCallback(
@@ -1375,8 +1509,15 @@ export default function App() {
               }
         )
       );
+      if (
+        firebaseUser &&
+        knownSavedMsgFingerprintsRef.current.has(`${activeId}:${messageId}`)
+      ) {
+        knownSavedMsgFingerprintsRef.current.delete(`${activeId}:${messageId}`);
+        deleteMessageInFirestore(firebaseUser.uid, activeId, messageId).catch(() => {});
+      }
     },
-    [activeId, speakingMessageId, stopSpeech]
+    [activeId, firebaseUser, speakingMessageId, stopSpeech]
   );
 
   const handleToggleActiveSpeech = useCallback(async () => {
@@ -1387,8 +1528,27 @@ export default function App() {
     }
   }, [activeConversation, speakMessage, speakingMessageId]);
 
-  const handleExportChats = useCallback(() => {
-    const blob = new Blob([JSON.stringify(conversations, null, 2)], { type: 'application/json' });
+  const handleExportChats = useCallback(async () => {
+    let exportList = conversations;
+    if (firebaseUser) {
+      exportList = await Promise.all(
+        conversations.map(async (conv) => {
+          if (loadedConvIdsRef.current.has(conv.id)) return conv;
+          try {
+            const msgs = await loadConversationMessagesFromFirestore(firebaseUser.uid, conv.id);
+            loadedConvIdsRef.current.add(conv.id);
+            return { ...conv, messages: msgs };
+          } catch {
+            return conv;
+          }
+        })
+      );
+      setConversations(exportList);
+    }
+
+    const blob = new Blob([JSON.stringify(exportList, null, 2)], {
+      type: 'application/json',
+    });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1397,32 +1557,41 @@ export default function App() {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-  }, [conversations]);
+  }, [conversations, firebaseUser]);
 
   const handleClearAllChats = useCallback(() => {
     stopSpeech();
     setConversations([]);
     setActiveId(null);
-    clearSavedConversations();
+    knownCreatedConvIdsRef.current.clear();
+    loadedConvIdsRef.current.clear();
+    knownSavedMsgFingerprintsRef.current.clear();
+    if (firebaseUser) {
+      clearAllConversationsInFirestore(firebaseUser.uid).catch((err) => {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      });
+    }
     // Intentionally preserve Long-Term Memory when clearing chat history
-  }, [stopSpeech]);
+  }, [firebaseUser, stopSpeech]);
 
   const handleClearMemory = useCallback(() => {
-    clearUserMemoryStorage();
+    pendingMemorySaveRef.current = false;
     setMemory(EMPTY_MEMORY);
+    if (firebaseUser) {
+      clearUserMemoryInFirestore(firebaseUser.uid).catch((err) => {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      });
+    }
     showNotice(strings.memoryCleared);
-  }, [showNotice, strings.memoryCleared]);
+  }, [firebaseUser, showNotice, strings.memoryCleared]);
 
   const handleRemoveMemoryPreference = useCallback((index: number) => {
-    setMemory((prev) => {
-      const next = {
-        ...prev,
-        preferences: prev.preferences.filter((_, idx) => idx !== index),
-        updatedAt: Date.now(),
-      };
-      saveUserMemory(next);
-      return next;
-    });
+    pendingMemorySaveRef.current = true;
+    setMemory((prev) => ({
+      ...prev,
+      preferences: prev.preferences.filter((_, idx) => idx !== index),
+      updatedAt: Date.now(),
+    }));
   }, []);
 
   const handleTestVoice = useCallback(async () => {
@@ -1441,7 +1610,13 @@ export default function App() {
     }
   }, [speakMessage, strings.testVoiceSample, unlockMobileAudio]);
 
-  const handleLogout = useCallback(() => {
+  const handleLogout = useCallback(async () => {
+    if (settingsSyncTimerRef.current) clearTimeout(settingsSyncTimerRef.current);
+    if (memorySyncTimerRef.current) clearTimeout(memorySyncTimerRef.current);
+    if (convSyncTimerRef.current) clearTimeout(convSyncTimerRef.current);
+    pendingSettingsSaveRef.current = false;
+    pendingMemorySaveRef.current = false;
+
     stopSpeech();
     setVoiceCallActive(false);
     setVoiceModeVisible(false);
@@ -1449,9 +1624,14 @@ export default function App() {
     setSidebarOpen(false);
     setConversations([]);
     setActiveId(null);
-    clearSavedConversations();
-    updateSettings({ isSignedOut: true });
-  }, [stopSpeech, updateSettings]);
+    setMemory(EMPTY_MEMORY);
+    knownCreatedConvIdsRef.current.clear();
+    loadedConvIdsRef.current.clear();
+    knownSavedMsgFingerprintsRef.current.clear();
+    clearLegacyLocalStorage();
+
+    await signOut(auth);
+  }, [stopSpeech]);
 
   const isEmpty = !activeConversation || activeConversation.messages.length === 0;
   const lastAssistantId = useMemo(() => {
@@ -1493,7 +1673,11 @@ export default function App() {
     return () => document.removeEventListener('mousedown', handleClick);
   }, [headerMenuOpen]);
 
-  if (isSplashLoading) {
+  if (fatalError) {
+    throw fatalError;
+  }
+
+  if (isSplashLoading || !authReady || userDataLoading) {
     return (
       <div
         data-testid="splash-screen"
@@ -1513,86 +1697,8 @@ export default function App() {
     );
   }
 
-  if (settings.isSignedOut) {
-    return (
-      <div
-        data-testid="login-screen"
-        className="flex min-h-dvh w-full items-center justify-center bg-zinc-950 px-4 py-8 text-white"
-      >
-        <div className="w-full max-w-md space-y-5 rounded-3xl border border-zinc-800 bg-[#121217] p-6 shadow-2xl">
-          <div className="flex flex-col items-center text-center space-y-3">
-            <div
-              className="flex h-24 w-24 items-center justify-center rounded-full p-1"
-              style={{
-                background:
-                  'linear-gradient(135deg, #ffffff 0%, #bae6fd 35%, #38bdf8 70%, #2563eb 100%)',
-              }}
-            >
-              <img
-                src={AHMED_AVATAR_URL}
-                alt={strings.brandName}
-                className="h-full w-full rounded-full object-cover object-[28%_18%]"
-              />
-            </div>
-            <h1 className="text-xl font-bold text-white">{strings.loginTitle}</h1>
-            <p className="text-xs leading-5 text-zinc-400">{strings.loginSubtitle}</p>
-          </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              unlockMobileAudio();
-              updateSettings({ isSignedOut: false });
-            }}
-            className="space-y-3.5"
-          >
-            <div className="space-y-1.5">
-              <label htmlFor="login-name" className="block text-xs font-medium text-zinc-300">
-                {strings.displayNameLabel}
-              </label>
-              <input
-                id="login-name"
-                type="text"
-                value={settings.displayName}
-                onChange={(e) => updateSettings({ displayName: e.target.value })}
-                className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2.5 text-sm text-white outline-none focus:border-sky-400"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label htmlFor="login-email" className="block text-xs font-medium text-zinc-300">
-                {strings.emailLabel}
-              </label>
-              <input
-                id="login-email"
-                type="email"
-                dir="ltr"
-                value={settings.email}
-                onChange={(e) => updateSettings({ email: e.target.value })}
-                className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2.5 text-sm text-white outline-none focus:border-sky-400"
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-zinc-200 bg-white px-4 py-2.5 text-sm font-bold text-zinc-900 shadow-sm transition-colors hover:bg-zinc-100"
-            >
-              {strings.loginButton}
-            </button>
-          </form>
-
-          <button
-            type="button"
-            onClick={() => {
-              unlockMobileAudio();
-              updateSettings({ isSignedOut: false });
-            }}
-            className="flex min-h-[42px] w-full items-center justify-center rounded-xl border border-zinc-200 bg-white px-4 py-2 text-xs font-semibold text-zinc-900 transition-colors hover:bg-zinc-100"
-          >
-            {strings.continueGuest}
-          </button>
-        </div>
-      </div>
-    );
+  if (!firebaseUser) {
+    return <AuthGate language={settings.language} onAudioUnlock={unlockMobileAudio} />;
   }
 
   return (
@@ -1609,10 +1715,20 @@ export default function App() {
           setNotice(null);
         }}
         onNewChat={handleNewChat}
-        onRename={(id, title) => setConversations((prev) => renameConversation(prev, id, title))}
+        onRename={(id, title) => {
+          setConversations((prev) => renameConversation(prev, id, title));
+          if (firebaseUser && knownCreatedConvIdsRef.current.has(id)) {
+            renameConversationInFirestore(firebaseUser.uid, id, title).catch(() => {});
+          }
+        }}
         onDelete={(id) => {
           setConversations((prev) => deleteConversation(prev, id));
           if (activeId === id) setActiveId(null);
+          if (firebaseUser && knownCreatedConvIdsRef.current.has(id)) {
+            knownCreatedConvIdsRef.current.delete(id);
+            loadedConvIdsRef.current.delete(id);
+            deleteConversationInFirestore(firebaseUser.uid, id).catch(() => {});
+          }
         }}
         onOpenSettings={() => setSettingsOpen(true)}
         theme={settings.theme}
@@ -1620,7 +1736,7 @@ export default function App() {
           updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
         }
         strings={strings}
-        displayName={settings.displayName}
+        displayName={settings.displayName || firebaseUser.displayName || firebaseUser.email || ''}
       />
 
       {/* Main Column */}

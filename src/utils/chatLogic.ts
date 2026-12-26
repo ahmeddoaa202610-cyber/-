@@ -8,15 +8,15 @@ export const DEFAULT_SETTINGS: AppSettings = {
   voiceEngine: 'gemini',
   geminiVoice: 'ar-eg-concierge-1',
   voiceProfileV3: true,
-  displayName: 'أحمد أبو النيل',
-  email: 'ahmeddoaa202610@gmail.com',
+  displayName: '',
+  email: '',
   customInstruction: '',
   assistantPersonality: 'friendly',
   memoryEnabled: true,
   notificationsEnabled: false,
   soundEffectsEnabled: true,
   saveChatHistory: true,
-  isSignedOut: false,
+  isSignedOut: true,
 };
 
 export function getPersonalityPromptNote(

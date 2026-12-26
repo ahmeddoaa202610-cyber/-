@@ -308,7 +308,7 @@ export function SettingsModal({
                   {strings.sectionAccount}
                 </h3>
                 <p className="truncate text-xs text-zinc-500 dark:text-zinc-400" dir="ltr">
-                  {settings.email || 'ahmeddoaa202610@gmail.com'}
+                  {settings.email || (isRtl ? 'حساب مسجّل' : 'Signed-in account')}
                 </p>
               </div>
             </div>
@@ -324,6 +324,7 @@ export function SettingsModal({
                 <input
                   id="settings-display-name"
                   type="text"
+                  maxLength={80}
                   value={settings.displayName}
                   onChange={(e) => patchWithFeedback({ displayName: e.target.value })}
                   className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-900 outline-none focus:border-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
@@ -340,10 +341,10 @@ export function SettingsModal({
                   id="settings-email"
                   type="email"
                   dir="ltr"
+                  readOnly
                   value={settings.email}
-                  onChange={(e) => patchWithFeedback({ email: e.target.value })}
                   placeholder="name@example.com"
-                  className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-900 outline-none focus:border-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                  className="w-full cursor-default rounded-xl border border-zinc-200 bg-zinc-100 px-3.5 py-2.5 text-sm text-zinc-600 outline-none dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-400"
                 />
               </div>
             </div>

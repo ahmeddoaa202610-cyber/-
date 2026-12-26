@@ -1,0 +1,344 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile and persistent application settings isolated strictly per authenticated Firebase user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Immutable Firebase Auth UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name shown in profile and sidebar.",
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Private user email address isolated to owner.",
+          "maxLength": 160
+        },
+        "language": {
+          "type": "string",
+          "enum": ["ar", "en"],
+          "description": "Preferred UI language."
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["dark", "light"],
+          "description": "Preferred color theme."
+        },
+        "speechRate": {
+          "type": "number",
+          "description": "TTS playback speed between 0.6 and 1.8."
+        },
+        "autoSpeak": {
+          "type": "boolean",
+          "description": "Automatically read new assistant replies aloud."
+        },
+        "voiceEngine": {
+          "type": "string",
+          "enum": ["gemini", "browser"],
+          "description": "Speech synthesis engine."
+        },
+        "geminiVoice": {
+          "type": "string",
+          "description": "Selected Gemini voice identifier.",
+          "maxLength": 40
+        },
+        "customInstruction": {
+          "type": "string",
+          "description": "User custom system instructions for the assistant.",
+          "maxLength": 2000
+        },
+        "assistantPersonality": {
+          "type": "string",
+          "enum": ["friendly", "formal", "concise", "creative"],
+          "description": "Selected assistant persona."
+        },
+        "memoryEnabled": {
+          "type": "boolean",
+          "description": "Whether long-term smart memory is enabled."
+        },
+        "notificationsEnabled": {
+          "type": "boolean",
+          "description": "Whether browser completion notifications are enabled."
+        },
+        "soundEffectsEnabled": {
+          "type": "boolean",
+          "description": "Whether UI chime sound effects are enabled."
+        },
+        "saveChatHistory": {
+          "type": "boolean",
+          "description": "Whether chat history is persisted to the user account."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "language",
+        "theme",
+        "speechRate",
+        "autoSpeak",
+        "voiceEngine",
+        "geminiVoice",
+        "customInstruction",
+        "assistantPersonality",
+        "memoryEnabled",
+        "notificationsEnabled",
+        "soundEffectsEnabled",
+        "saveChatHistory",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserMemory": {
+      "title": "UserMemory",
+      "description": "Private long-term assistant memory scoped to the authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Immutable owner UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "description": "Remembered user name.",
+          "maxLength": 60
+        },
+        "lastTopic": {
+          "type": "string",
+          "description": "Remembered recent conversation topic.",
+          "maxLength": 140
+        },
+        "lastSummary": {
+          "type": "string",
+          "description": "Short summary of recent topic.",
+          "maxLength": 300
+        },
+        "preferences": {
+          "type": "array",
+          "description": "Bounded list of user preferences (max 12 items)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "userName",
+        "lastTopic",
+        "lastSummary",
+        "preferences",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Private chat thread metadata owned by a single user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Immutable owner UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "description": "Immutable conversation identifier matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Conversation title.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAtMs": {
+          "type": "number",
+          "description": "Client creation epoch milliseconds for chronological grouping."
+        },
+        "updatedAtMs": {
+          "type": "number",
+          "description": "Client update epoch milliseconds for sorting."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "title",
+        "createdAtMs",
+        "updatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual chat message stored inside a user's conversation subcollection.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Immutable owner UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "conversationId": {
+          "type": "string",
+          "description": "Immutable parent conversation ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "description": "Immutable message ID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"],
+          "description": "Message author role."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["text", "image"],
+          "description": "Message payload type."
+        },
+        "content": {
+          "type": "string",
+          "description": "Text content of the message.",
+          "maxLength": 40000
+        },
+        "createdAtMs": {
+          "type": "number",
+          "description": "Client message timestamp in milliseconds."
+        },
+        "attachmentNames": {
+          "type": "array",
+          "description": "Bounded list of attached file display names (max 10 items)."
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Optional generated image URL or compressed image data URL.",
+          "maxLength": 500000
+        },
+        "imageMimeType": {
+          "type": "string",
+          "description": "MIME type for generated image.",
+          "maxLength": 80
+        },
+        "imagePrompt": {
+          "type": "string",
+          "description": "Prompt used to generate image.",
+          "maxLength": 2000
+        },
+        "aspectRatio": {
+          "type": "string",
+          "enum": ["1:1", "16:9", "9:16", "4:3", "3:4", ""],
+          "description": "Aspect ratio of generated image."
+        },
+        "error": {
+          "type": "boolean",
+          "description": "Whether this message represents an error notice."
+        },
+        "feedback": {
+          "type": "string",
+          "enum": ["like", "dislike", "none"],
+          "description": "User rating for assistant message."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "conversationId",
+        "id",
+        "role",
+        "type",
+        "content",
+        "createdAtMs",
+        "attachmentNames",
+        "imageUrl",
+        "imageMimeType",
+        "imagePrompt",
+        "aspectRatio",
+        "error",
+        "feedback",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile and persistent app settings owned exclusively by {userId}."
+    },
+    "/users/{userId}/memory/{memoryId}": {
+      "schema": { "$ref": "#/entities/UserMemory" },
+      "description": "Private long-term smart memory documents owned exclusively by {userId}."
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Private conversation metadata owned exclusively by {userId}."
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Individual messages inside a user's conversation."
+    }
+  }
+}
