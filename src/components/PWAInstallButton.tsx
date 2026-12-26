@@ -33,7 +33,7 @@ export function PWAInstallButton({ language }: PWAInstallButtonProps) {
         onClick={handleClick}
         aria-label={label}
         title={label}
-        className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-purple-500/40 bg-purple-600/90 px-3 text-xs font-medium text-white shadow-sm transition-colors hover:bg-purple-500 whitespace-nowrap"
+        className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-900 shadow-sm transition-colors hover:bg-zinc-100 whitespace-nowrap"
       >
         <Download className="h-3.5 w-3.5 shrink-0" />
         <span>{label}</span>
@@ -53,7 +53,7 @@ export function PWAInstallButton({ language }: PWAInstallButtonProps) {
                 type="button"
                 onClick={() => setShowGuideModal(false)}
                 aria-label={language === 'ar' ? 'إغلاق' : 'Close'}
-                className="rounded-lg p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white"
+                className="rounded-lg border border-zinc-200 bg-white p-1 text-zinc-900 hover:bg-zinc-100"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -86,7 +86,7 @@ export function PWAInstallButton({ language }: PWAInstallButtonProps) {
             <button
               type="button"
               onClick={() => setShowGuideModal(false)}
-              className="mt-4 w-full rounded-xl bg-purple-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-purple-500"
+              className="mt-4 w-full rounded-xl border border-zinc-200 bg-white py-2.5 text-sm font-medium text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100"
             >
               {language === 'ar' ? 'حسناً' : 'Got it'}
             </button>

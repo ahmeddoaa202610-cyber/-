@@ -49,6 +49,8 @@ export interface Conversation {
   messages: ChatMessage[];
 }
 
+export type AssistantPersonality = 'friendly' | 'formal' | 'concise' | 'creative';
+
 export interface AppSettings {
   language: Language;
   theme: Theme;
@@ -61,4 +63,10 @@ export interface AppSettings {
   displayName: string;
   email: string;
   customInstruction: string;
+  assistantPersonality: AssistantPersonality;
+  memoryEnabled: boolean;
+  notificationsEnabled: boolean;
+  soundEffectsEnabled: boolean;
+  saveChatHistory: boolean;
+  isSignedOut: boolean;
 }

@@ -6,6 +6,7 @@ import {
   deleteConversation,
   deriveConversationTitle,
   filterConversations,
+  getPersonalityPromptNote,
   isSafeUrl,
   renameConversation,
   stripMarkdownForSpeech,
@@ -120,3 +121,11 @@ test('takeNextStreamSlice releases multi-line chunks one line at a time', () => 
   assert.equal(third.slice, 'السطر الثالث');
   assert.equal(third.rest, '');
 });
+
+test('getPersonalityPromptNote returns tailored instructions per personality', () => {
+  assert.equal(getPersonalityPromptNote('friendly', 'ar'), '');
+  assert.ok(getPersonalityPromptNote('formal', 'ar').includes('رسمي'));
+  assert.ok(getPersonalityPromptNote('concise', 'en').includes('concise'));
+  assert.ok(getPersonalityPromptNote('creative', 'ar').includes('إبداعي'));
+});
+

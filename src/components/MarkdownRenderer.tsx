@@ -42,9 +42,9 @@ const CodeBlock = memo(function CodeBlock({
           type="button"
           onClick={handleCopy}
           aria-label={copied ? strings.codeCopied : strings.copyCode}
-          className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-white whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1.5 rounded-md bg-white px-2.5 py-1 text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-100 whitespace-nowrap shrink-0"
         >
-          {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+          {copied ? <Check className="h-3.5 w-3.5 text-emerald-700" /> : <Copy className="h-3.5 w-3.5" />}
           <span>{copied ? strings.codeCopied : strings.copyCode}</span>
         </button>
       </div>

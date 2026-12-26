@@ -151,7 +151,7 @@ export function Composer({
             type="button"
             onClick={() => onModeChange('chat')}
             aria-label={strings.chatMode}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-1.5 py-0.5 text-zinc-900 hover:bg-zinc-100"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -178,7 +178,7 @@ export function Composer({
             type="button"
             onClick={onCancelEditImage}
             aria-label={strings.cancelEditImage}
-            className="shrink-0 rounded-md p-1 text-zinc-500 hover:bg-zinc-200 dark:hover:bg-zinc-800"
+            className="shrink-0 rounded-md border border-zinc-200 bg-white p-1 text-zinc-900 hover:bg-zinc-100"
           >
             <X className="h-4 w-4" />
           </button>
@@ -213,7 +213,7 @@ export function Composer({
                 type="button"
                 onClick={() => onRemoveAttachment(att.id)}
                 aria-label={`${strings.removeAttachment}: ${att.name}`}
-                className="ms-1 rounded-full p-1 text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900 dark:hover:bg-zinc-700 dark:hover:text-white"
+                className="ms-1 rounded-full border border-zinc-200 bg-white p-1 text-zinc-900 hover:bg-zinc-100"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -250,7 +250,7 @@ export function Composer({
             title={strings.attachFile}
             aria-expanded={plusMenuOpen}
             aria-haspopup="menu"
-            className="flex h-9 w-9 items-center justify-center rounded-full text-zinc-600 transition-colors hover:bg-zinc-200/80 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white"
+            className="flex h-9 w-9 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100"
           >
             <Plus className="h-5 w-5" />
           </button>
@@ -258,7 +258,7 @@ export function Composer({
           {plusMenuOpen && (
             <div
               role="menu"
-              className="absolute bottom-12 start-0 z-30 min-w-[190px] overflow-hidden rounded-2xl border border-zinc-200 bg-white py-1.5 shadow-xl dark:border-zinc-800 dark:bg-[#1C1C20] text-zinc-800 dark:text-zinc-200"
+              className="absolute bottom-12 start-0 z-30 min-w-[190px] overflow-hidden rounded-2xl border border-zinc-200 bg-white py-1.5 shadow-xl text-zinc-900"
             >
               <button
                 type="button"
@@ -268,9 +268,9 @@ export function Composer({
                   onModeChange('chat');
                   fileInputRef.current?.click();
                 }}
-                className="flex w-full items-center gap-2.5 px-3.5 py-2 text-start text-xs font-medium transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                className="flex w-full items-center gap-2.5 bg-white px-3.5 py-2 text-start text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-100"
               >
-                <Paperclip className="h-4 w-4 text-zinc-500 dark:text-zinc-400" />
+                <Paperclip className="h-4 w-4 text-zinc-900" />
                 <span>{strings.attachFile}</span>
               </button>
 
@@ -281,16 +281,16 @@ export function Composer({
                   setPlusMenuOpen(false);
                   onModeChange(mode === 'image' ? 'chat' : 'image');
                 }}
-                className="flex w-full items-center gap-2.5 px-3.5 py-2 text-start text-xs font-medium transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                className="flex w-full items-center gap-2.5 bg-white px-3.5 py-2 text-start text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-100"
               >
                 {mode === 'image' ? (
                   <>
-                    <MessageSquare className="h-4 w-4 text-emerald-500" />
+                    <MessageSquare className="h-4 w-4 text-zinc-900" />
                     <span>{strings.chatMode}</span>
                   </>
                 ) : (
                   <>
-                    <ImageIcon className="h-4 w-4 text-purple-500" />
+                    <ImageIcon className="h-4 w-4 text-zinc-900" />
                     <span>{strings.imageMode}</span>
                   </>
                 )}
@@ -303,9 +303,9 @@ export function Composer({
                   setPlusMenuOpen(false);
                   editImageInputRef.current?.click();
                 }}
-                className="flex w-full items-center gap-2.5 px-3.5 py-2 text-start text-xs font-medium transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                className="flex w-full items-center gap-2.5 bg-white px-3.5 py-2 text-start text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-100"
               >
-                <Wand2 className="h-4 w-4 text-purple-400" />
+                <Wand2 className="h-4 w-4 text-zinc-900" />
                 <span>{strings.editImage}</span>
               </button>
             </div>
@@ -336,10 +336,10 @@ export function Composer({
           onClick={onToggleRecording}
           aria-label={isRecording ? strings.micStop : strings.micStart}
           title={isRecording ? strings.micStop : strings.micStart}
-          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
+          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-zinc-200 bg-white shadow-xs transition-colors hover:bg-zinc-100 ${
             isRecording
-              ? 'bg-red-500 text-white animate-pulse hover:bg-red-600'
-              : 'text-zinc-600 hover:bg-zinc-200/80 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white'
+              ? 'ring-2 ring-red-600 text-red-700 animate-pulse'
+              : 'text-zinc-900'
           }`}
         >
           {isRecording ? <MicOff className="h-[18px] w-[18px]" /> : <Mic className="h-[18px] w-[18px]" />}
@@ -352,7 +352,7 @@ export function Composer({
             onClick={onStop}
             aria-label={strings.stopGenerating}
             title={strings.stopGenerating}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white transition-colors hover:bg-zinc-800 dark:bg-white dark:text-black dark:hover:bg-zinc-200"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100"
           >
             <Square className="h-3.5 w-3.5 fill-current" />
           </button>
@@ -362,7 +362,7 @@ export function Composer({
             onClick={onSubmit}
             aria-label={mode === 'image' ? strings.generateImage : strings.send}
             title={mode === 'image' ? strings.generateImage : strings.send}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white shadow-sm transition-colors hover:bg-zinc-800 dark:bg-white dark:text-black dark:hover:bg-zinc-200"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-900 shadow-sm transition-colors hover:bg-zinc-100"
           >
             {mode === 'image' ? (
               <ImageIcon className="h-4 w-4" />
@@ -372,13 +372,13 @@ export function Composer({
           </button>
         ) : null}
 
-        {/* Purple circular Live Voice Mode button inside capsule */}
+        {/* White circular Live Voice Mode button inside capsule */}
         <button
           type="button"
           onClick={onOpenVoiceMode}
           aria-label={strings.voiceChatMode}
           title={strings.voiceChatMode}
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#9333ea] text-white shadow-md shadow-purple-950/40 transition-colors hover:bg-purple-500 active:scale-95"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-900 shadow-sm transition-colors hover:bg-zinc-100 active:scale-95"
         >
           <AudioLines className="h-[18px] w-[18px]" />
         </button>

@@ -1,4 +1,4 @@
-import type { AppSettings, ChatMessage, Conversation } from '../types';
+import type { AppSettings, AssistantPersonality, ChatMessage, Conversation, Language } from '../types';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   language: 'ar',
@@ -9,9 +9,38 @@ export const DEFAULT_SETTINGS: AppSettings = {
   geminiVoice: 'ar-eg-concierge-1',
   voiceProfileV3: true,
   displayName: 'أحمد أبو النيل',
-  email: '',
+  email: 'ahmeddoaa202610@gmail.com',
   customInstruction: '',
+  assistantPersonality: 'friendly',
+  memoryEnabled: true,
+  notificationsEnabled: false,
+  soundEffectsEnabled: true,
+  saveChatHistory: true,
+  isSignedOut: false,
 };
+
+export function getPersonalityPromptNote(
+  personality: AssistantPersonality | undefined,
+  language: Language
+): string {
+  switch (personality) {
+    case 'formal':
+      return language === 'ar'
+        ? 'أسلوب الشخصية المختار: تحدّث بأسلوب رسمي ومهني ومنظم وواضح.'
+        : 'Selected personality style: Speak in a formal, professional, well-structured tone.';
+    case 'concise':
+      return language === 'ar'
+        ? 'أسلوب الشخصية المختار: أجب باختصار شديد ومباشر في صلب الموضوع بدون إطالة.'
+        : 'Selected personality style: Be very concise and direct without unnecessary elaboration.';
+    case 'creative':
+      return language === 'ar'
+        ? 'أسلوب الشخصية المختار: أجب بأسلوب إبداعي ملهم مع تشبيهات وأفكار مبتكرة.'
+        : 'Selected personality style: Respond creatively and inspiringly with vivid ideas.';
+    case 'friendly':
+    default:
+      return '';
+  }
+}
 
 export function generateId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {

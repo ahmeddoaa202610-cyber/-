@@ -1,9 +1,40 @@
-import { useState } from 'react';
-import { Brain, Download, Shield, Trash2, User, Volume2, X, SlidersHorizontal } from 'lucide-react';
-import type { AppSettings, Language, Theme, VoiceEngine } from '../types';
+import { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Bell,
+  Brain,
+  Check,
+  ChevronDown,
+  Download,
+  Globe,
+  HelpCircle,
+  Lock,
+  LogOut,
+  MessageSquareText,
+  Moon,
+  Play,
+  Shield,
+  Sparkles,
+  Sun,
+  Trash2,
+  User,
+  Volume2,
+  Wifi,
+  X,
+} from 'lucide-react';
+import type {
+  AppSettings,
+  AssistantPersonality,
+  Language,
+  Theme,
+  VoiceEngine,
+} from '../types';
+import { getFullServerUrl } from '../utils/apiConfig';
 import type { UiStrings } from '../utils/i18n';
 import type { UserMemory } from '../utils/memory';
 import { VOICE_OPTIONS } from '../utils/voiceProfile';
+import { AHMED_AVATAR_URL } from './BrandLogo';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -15,11 +46,27 @@ interface SettingsModalProps {
   onExportChats: () => void;
   onClearAllChats: () => void;
   memory: UserMemory;
+  onRemoveMemoryPreference: (index: number) => void;
   onClearMemory: () => void;
+  onTestVoice: () => Promise<void> | void;
+  isTestingVoice?: boolean;
+  onLogout: () => void;
   strings: UiStrings;
 }
 
-type SettingsTab = 'general' | 'voice' | 'account' | 'privacy';
+type SectionId =
+  | 'account'
+  | 'appearance'
+  | 'language'
+  | 'voice'
+  | 'personality'
+  | 'custom'
+  | 'memory'
+  | 'notifications'
+  | 'privacy'
+  | 'deleteChats'
+  | 'help'
+  | 'logout';
 
 export function SettingsModal({
   isOpen,
@@ -31,394 +78,909 @@ export function SettingsModal({
   onExportChats,
   onClearAllChats,
   memory,
+  onRemoveMemoryPreference,
   onClearMemory,
+  onTestVoice,
+  isTestingVoice = false,
+  onLogout,
   strings,
 }: SettingsModalProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>('general');
-  const [confirmClear, setConfirmClear] = useState(false);
+  const [activeSection, setActiveSection] = useState<SectionId>('account');
+  const [confirmClearChats, setConfirmClearChats] = useState(false);
   const [confirmClearMemory, setConfirmClearMemory] = useState(false);
+  const [confirmLogout, setConfirmLogout] = useState(false);
+  const [savedToast, setSavedToast] = useState(false);
+  const [openFaq, setOpenFaq] = useState<number | null>(0);
+  const [connStatus, setConnStatus] = useState<'idle' | 'checking' | 'ok' | 'fail'>('idle');
+  const [notifPerm, setNotifPerm] = useState<string>(() =>
+    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
+  );
+
+  const sectionRefs = useRef<Partial<Record<SectionId, HTMLElement | null>>>({});
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', handleEsc);
+    return () => document.removeEventListener('keydown', handleEsc);
+  }, [isOpen, onClose]);
+
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    };
+  }, []);
 
   if (!isOpen) return null;
 
-  const tabs: Array<{ id: SettingsTab; label: string; icon: typeof SlidersHorizontal }> = [
-    { id: 'general', label: strings.tabGeneral, icon: SlidersHorizontal },
-    { id: 'voice', label: strings.tabVoice, icon: Volume2 },
-    { id: 'account', label: strings.tabAccount, icon: User },
-    { id: 'privacy', label: strings.tabPrivacy, icon: Shield },
+  const isRtl = settings.language === 'ar';
+
+  const patchWithFeedback = (patch: Partial<AppSettings>) => {
+    onUpdateSettings(patch);
+    setSavedToast(true);
+    if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    savedTimerRef.current = setTimeout(() => setSavedToast(false), 1600);
+  };
+
+  const jumpToSection = (id: SectionId) => {
+    setActiveSection(id);
+    const el = sectionRefs.current[id];
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const handleToggleNotifications = async () => {
+    const next = !settings.notificationsEnabled;
+    if (next && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      try {
+        const perm = await Notification.requestPermission();
+        setNotifPerm(perm);
+      } catch {
+        // ignore permission prompt error in restricted iframe
+      }
+    }
+    patchWithFeedback({ notificationsEnabled: next });
+  };
+
+  const handleCheckConnection = async () => {
+    setConnStatus('checking');
+    try {
+      const res = await fetch(getFullServerUrl('/api/health'));
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok) {
+        setConnStatus('ok');
+      } else {
+        setConnStatus('fail');
+      }
+    } catch {
+      setConnStatus('fail');
+    }
+  };
+
+  const navItems: Array<{ id: SectionId; label: string; icon: typeof User }> = [
+    { id: 'account', label: strings.sectionAccount, icon: User },
+    { id: 'appearance', label: strings.sectionAppearance, icon: Sun },
+    { id: 'language', label: strings.sectionLanguage, icon: Globe },
+    { id: 'voice', label: strings.sectionVoice, icon: Volume2 },
+    { id: 'personality', label: strings.sectionPersonality, icon: Sparkles },
+    { id: 'custom', label: strings.sectionCustomInstruction, icon: MessageSquareText },
+    { id: 'memory', label: strings.sectionMemory, icon: Brain },
+    { id: 'notifications', label: strings.sectionNotifications, icon: Bell },
+    { id: 'privacy', label: strings.sectionPrivacy, icon: Shield },
+    { id: 'deleteChats', label: strings.sectionDeleteChats, icon: Trash2 },
+    { id: 'help', label: strings.sectionHelp, icon: HelpCircle },
+    { id: 'logout', label: strings.sectionLogout, icon: LogOut },
+  ];
+
+  const personalityOptions: Array<{
+    id: AssistantPersonality;
+    title: string;
+    desc: string;
+  }> = [
+    { id: 'friendly', title: strings.personalityFriendly, desc: strings.personalityFriendlyDesc },
+    { id: 'formal', title: strings.personalityFormal, desc: strings.personalityFormalDesc },
+    { id: 'concise', title: strings.personalityConcise, desc: strings.personalityConciseDesc },
+    { id: 'creative', title: strings.personalityCreative, desc: strings.personalityCreativeDesc },
+  ];
+
+  const faqs = [
+    { q: strings.helpFaq1Q, a: strings.helpFaq1A },
+    { q: strings.helpFaq2Q, a: strings.helpFaq2A },
+    { q: strings.helpFaq3Q, a: strings.helpFaq3A },
   ];
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+      data-testid="settings-page"
       role="dialog"
       aria-modal="true"
       aria-label={strings.settingsTitle}
+      className="fixed inset-0 z-50 flex flex-col bg-zinc-100 text-zinc-900 dark:bg-[#0B0B0F] dark:text-zinc-100"
+      style={{
+        paddingTop: 'env(safe-area-inset-top)',
+        paddingBottom: 'env(safe-area-inset-bottom)',
+      }}
     >
-      <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-xl dark:border-zinc-800 dark:bg-[#141418]">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-4 dark:border-zinc-800">
-          <h2 className="text-base font-semibold text-zinc-950 dark:text-white">{strings.settingsTitle}</h2>
+      {/* Top Bar */}
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-200 bg-zinc-50 px-4 py-3 dark:border-zinc-800 dark:bg-[#111116] sm:px-6">
+        <div className="flex min-w-0 items-center gap-3">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={strings.back}
+            className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-3.5 text-sm font-semibold text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 whitespace-nowrap"
+          >
+            {isRtl ? <ArrowRight className="h-4 w-4 shrink-0" /> : <ArrowLeft className="h-4 w-4 shrink-0" />}
+            <span>{strings.back}</span>
+          </button>
+          <div className="min-w-0">
+            <h2 className="truncate text-base font-bold text-zinc-950 dark:text-white sm:text-lg">
+              {strings.settingsTitle}
+            </h2>
+            <p className="hidden truncate text-xs text-zinc-500 dark:text-zinc-400 sm:block">
+              {strings.settingsSubtitle}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          {savedToast && (
+            <span
+              role="status"
+              className="inline-flex items-center gap-1 rounded-lg border border-sky-400/50 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-800 dark:bg-sky-950/60 dark:text-sky-200 whitespace-nowrap"
+            >
+              <Check className="h-3.5 w-3.5" />
+              <span>{strings.settingsSaved}</span>
+            </span>
+          )}
           <button
             type="button"
             onClick={onClose}
             aria-label={strings.cancel}
-            className="rounded-lg p-1.5 text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
+      </header>
 
-        {/* Body */}
-        <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
-          {/* Tabs sidebar */}
-          <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-zinc-200 p-2.5 sm:w-48 sm:flex-col sm:border-b-0 sm:border-e dark:border-zinc-800">
-            {tabs.map((tab) => {
-              const Icon = tab.icon;
-              const isActive = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
-                    isActive
-                      ? 'bg-zinc-200/80 text-zinc-950 dark:bg-zinc-800 dark:text-white'
-                      : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-900'
-                  }`}
+      {/* Main Split Container (Chat-App Settings Architecture) */}
+      <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col md:flex-row">
+        {/* Section Index Sidebar */}
+        <nav
+          aria-label={strings.settingsTitle}
+          className="flex shrink-0 gap-1.5 overflow-x-auto border-b border-zinc-200 bg-zinc-50/70 p-2.5 dark:border-zinc-800 dark:bg-[#101014] md:w-64 md:flex-col md:overflow-y-auto md:border-b-0 md:border-e md:p-4"
+        >
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeSection === item.id;
+            const isDanger = item.id === 'deleteChats' || item.id === 'logout';
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => jumpToSection(item.id)}
+                className={`flex min-h-[42px] shrink-0 items-center gap-2.5 rounded-xl border bg-white px-3.5 py-2 text-start text-sm font-medium shadow-xs transition-all hover:bg-zinc-100 whitespace-nowrap ${
+                  active
+                    ? 'border-sky-500 ring-2 ring-sky-400/40 text-zinc-900'
+                    : isDanger
+                      ? 'border-zinc-200 text-red-700'
+                      : 'border-zinc-200 text-zinc-900'
+                }`}
+              >
+                <Icon className={`h-4 w-4 shrink-0 ${isDanger ? 'text-red-700' : 'text-zinc-800'}`} />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Scrollable Sections */}
+        <div className="flex-1 overflow-y-auto p-4 pb-16 space-y-5 sm:p-6">
+          {/* 1. الحساب (Account) */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.account = el;
+            }}
+            data-testid="settings-section-account"
+            className="rounded-2xl border border-zinc-200 bg-white/95 p-5 shadow-xs dark:border-zinc-800 dark:bg-[#14141A] space-y-4"
+          >
+            <div className="flex items-center gap-3.5">
+              <div
+                className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full p-[2.5px]"
+                style={{
+                  background:
+                    'linear-gradient(135deg, #ffffff 0%, #bae6fd 35%, #38bdf8 70%, #2563eb 100%)',
+                }}
+              >
+                <img
+                  src={AHMED_AVATAR_URL}
+                  alt={settings.displayName || strings.brandName}
+                  className="h-full w-full rounded-full object-cover object-[28%_18%]"
+                />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-zinc-950 dark:text-white">
+                  {strings.sectionAccount}
+                </h3>
+                <p className="truncate text-xs text-zinc-500 dark:text-zinc-400" dir="ltr">
+                  {settings.email || 'ahmeddoaa202610@gmail.com'}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="settings-display-name"
+                  className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300"
                 >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
+                  {strings.displayNameLabel}
+                </label>
+                <input
+                  id="settings-display-name"
+                  type="text"
+                  value={settings.displayName}
+                  onChange={(e) => patchWithFeedback({ displayName: e.target.value })}
+                  className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-900 outline-none focus:border-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="settings-email"
+                  className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300"
+                >
+                  {strings.emailLabel}
+                </label>
+                <input
+                  id="settings-email"
+                  type="email"
+                  dir="ltr"
+                  value={settings.email}
+                  onChange={(e) => patchWithFeedback({ email: e.target.value })}
+                  placeholder="name@example.com"
+                  className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-900 outline-none focus:border-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* 2. المظهر (Appearance) & 3. اللغة (Language) */}
+          <div className="grid gap-5 sm:grid-cols-2">
+            <section
+              ref={(el) => {
+                sectionRefs.current.appearance = el;
+              }}
+              data-testid="settings-section-appearance"
+              className="rounded-2xl border border-zinc-200 bg-white/95 p-5 shadow-xs dark:border-zinc-800 dark:bg-[#14141A] space-y-3"
+            >
+              <div className="flex items-center gap-2 text-sm font-bold text-zinc-950 dark:text-white">
+                {settings.theme === 'dark' ? <Moon className="h-4 w-4 text-sky-500" /> : <Sun className="h-4 w-4 text-sky-600" />}
+                <h3>{strings.sectionAppearance}</h3>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                {(['dark', 'light'] as Theme[]).map((t) => {
+                  const selected = settings.theme === t;
+                  return (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => patchWithFeedback({ theme: t })}
+                      aria-pressed={selected}
+                      className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl border bg-white px-3 py-2.5 text-sm font-semibold text-zinc-900 shadow-xs transition-all hover:bg-zinc-100 whitespace-nowrap ${
+                        selected ? 'border-sky-500 ring-2 ring-sky-400/50' : 'border-zinc-200'
+                      }`}
+                    >
+                      {t === 'dark' ? <Moon className="h-4 w-4 shrink-0" /> : <Sun className="h-4 w-4 shrink-0" />}
+                      <span>{t === 'dark' ? strings.darkMode : strings.lightMode}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            <section
+              ref={(el) => {
+                sectionRefs.current.language = el;
+              }}
+              data-testid="settings-section-language"
+              className="rounded-2xl border border-zinc-200 bg-white/95 p-5 shadow-xs dark:border-zinc-800 dark:bg-[#14141A] space-y-3"
+            >
+              <div className="flex items-center gap-2 text-sm font-bold text-zinc-950 dark:text-white">
+                <Globe className="h-4 w-4 text-sky-500" />
+                <h3>{strings.sectionLanguage}</h3>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                {(['ar', 'en'] as Language[]).map((lang) => {
+                  const selected = settings.language === lang;
+                  return (
+                    <button
+                      key={lang}
+                      type="button"
+                      onClick={() => patchWithFeedback({ language: lang })}
+                      aria-pressed={selected}
+                      className={`flex min-h-[44px] items-center justify-center rounded-xl border bg-white px-3 py-2.5 text-sm font-semibold text-zinc-900 shadow-xs transition-all hover:bg-zinc-100 whitespace-nowrap ${
+                        selected ? 'border-sky-500 ring-2 ring-sky-400/50' : 'border-zinc-200'
+                      }`}
+                    >
+                      {lang === 'ar' ? 'العربية' : 'English'}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
           </div>
 
-          {/* Content */}
-          <div className="flex-1 overflow-y-auto p-5 space-y-5">
-            {activeTab === 'general' && (
-              <>
-                <div className="space-y-2">
-                  <label className="block text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                    {strings.languageLabel}
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    {(['ar', 'en'] as Language[]).map((lang) => (
-                      <button
-                        key={lang}
-                        type="button"
-                        onClick={() => onUpdateSettings({ language: lang })}
-                        className={`rounded-xl border px-4 py-2.5 text-sm font-medium transition-colors ${
-                          settings.language === lang
-                            ? 'border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                            : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900'
-                        }`}
-                      >
-                        {lang === 'ar' ? 'العربية (RTL)' : 'English (LTR)'}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+          {/* 4. اختيار الصوت وسرعته (Voice & Speed) */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.voice = el;
+            }}
+            data-testid="settings-section-voice"
+            className="rounded-2xl border border-zinc-200 bg-white/95 p-5 shadow-xs dark:border-zinc-800 dark:bg-[#14141A] space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-bold text-zinc-950 dark:text-white">
+                <Volume2 className="h-4 w-4 text-sky-500" />
+                <h3>{strings.sectionVoice}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={onTestVoice}
+                disabled={isTestingVoice}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 disabled:opacity-60 whitespace-nowrap"
+              >
+                <Play className="h-3.5 w-3.5 shrink-0 fill-current" />
+                <span>{strings.testVoiceLabel}</span>
+              </button>
+            </div>
 
-                <div className="space-y-2">
-                  <label className="block text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                    {strings.themeLabel}
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    {(['dark', 'light'] as Theme[]).map((t) => (
-                      <button
-                        key={t}
-                        type="button"
-                        onClick={() => onUpdateSettings({ theme: t })}
-                        className={`rounded-xl border px-4 py-2.5 text-sm font-medium transition-colors ${
-                          settings.theme === t
-                            ? 'border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                            : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900'
-                        }`}
-                      >
-                        {t === 'dark' ? strings.darkMode : strings.lightMode}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <label
-                    htmlFor="custom-instruction"
-                    className="block text-sm font-medium text-zinc-900 dark:text-zinc-100"
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              {(['gemini', 'browser'] as VoiceEngine[]).map((engine) => {
+                const selected = settings.voiceEngine === engine;
+                return (
+                  <button
+                    key={engine}
+                    type="button"
+                    onClick={() => patchWithFeedback({ voiceEngine: engine })}
+                    aria-pressed={selected}
+                    className={`flex min-h-[44px] items-center justify-between rounded-xl border bg-white px-4 py-2.5 text-start text-sm font-semibold text-zinc-900 shadow-xs transition-all hover:bg-zinc-100 ${
+                      selected ? 'border-sky-500 ring-2 ring-sky-400/50' : 'border-zinc-200'
+                    }`}
                   >
-                    {strings.customInstructionLabel}
-                  </label>
-                  <textarea
-                    id="custom-instruction"
-                    rows={3}
-                    value={settings.customInstruction}
-                    onChange={(e) => onUpdateSettings({ customInstruction: e.target.value })}
-                    placeholder={strings.customInstructionHint}
-                    className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-900 outline-none focus:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
-                  />
-                </div>
-              </>
+                    <span>
+                      {engine === 'browser' ? strings.voiceEngineBrowser : strings.voiceEngineGemini}
+                    </span>
+                    {selected && <Check className="h-4 w-4 shrink-0 text-sky-600" />}
+                  </button>
+                );
+              })}
+            </div>
+
+            {settings.voiceEngine === 'gemini' && (
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="settings-gemini-voice"
+                  className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300"
+                >
+                  {strings.geminiVoiceLabel}
+                </label>
+                <select
+                  id="settings-gemini-voice"
+                  value={settings.geminiVoice}
+                  onChange={(e) =>
+                    patchWithFeedback({
+                      geminiVoice: e.target.value as AppSettings['geminiVoice'],
+                    })
+                  }
+                  className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-900 outline-none focus:border-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                >
+                  {VOICE_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {settings.language === 'en' ? opt.labelEn : opt.labelAr}
+                    </option>
+                  ))}
+                </select>
+              </div>
             )}
 
-            {activeTab === 'voice' && (
-              <>
-                <div className="space-y-2">
-                  <label className="block text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                    {strings.voiceEngineLabel}
-                  </label>
-                  <div className="space-y-2">
-                    {(['browser', 'gemini'] as VoiceEngine[]).map((engine) => (
-                      <button
-                        key={engine}
-                        type="button"
-                        onClick={() => onUpdateSettings({ voiceEngine: engine })}
-                        className={`flex w-full items-center justify-between rounded-xl border px-4 py-3 text-start text-sm font-medium transition-colors ${
-                          settings.voiceEngine === engine
-                            ? 'border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                            : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900'
-                        }`}
-                      >
-                        <span>
-                          {engine === 'browser' ? strings.voiceEngineBrowser : strings.voiceEngineGemini}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <label htmlFor="settings-speech-rate" className="text-zinc-700 dark:text-zinc-300">
+                  {strings.speechRateLabel}
+                </label>
+                <span className="font-mono text-sky-600 dark:text-sky-400 tabular-nums">
+                  {settings.speechRate.toFixed(1)}x
+                </span>
+              </div>
+              <input
+                id="settings-speech-rate"
+                type="range"
+                min={0.6}
+                max={1.8}
+                step={0.1}
+                value={settings.speechRate}
+                onChange={(e) => patchWithFeedback({ speechRate: Number(e.target.value) })}
+                className="w-full accent-sky-600"
+              />
+            </div>
 
-                {settings.voiceEngine === 'gemini' && (
-                  <div className="space-y-2">
-                    <label
-                      htmlFor="gemini-voice"
-                      className="block text-sm font-medium text-zinc-900 dark:text-zinc-100"
-                    >
-                      {strings.geminiVoiceLabel}
-                    </label>
-                    <select
-                      id="gemini-voice"
-                      value={settings.geminiVoice}
-                      onChange={(e) =>
-                        onUpdateSettings({
-                          geminiVoice: e.target.value as AppSettings['geminiVoice'],
-                        })
-                      }
-                      className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-900 outline-none focus:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
-                    >
-                      {VOICE_OPTIONS.map((opt) => (
-                        <option key={opt.id} value={opt.id}>
-                          {settings.language === 'en' ? opt.labelEn : opt.labelAr}
-                        </option>
-                      ))}
-                    </select>
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-zinc-50/70 px-4 py-3 dark:border-zinc-800 dark:bg-zinc-900/60">
+              <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                {strings.autoSpeakLabel}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.autoSpeak}
+                aria-label={strings.autoSpeakLabel}
+                onClick={() => patchWithFeedback({ autoSpeak: !settings.autoSpeak })}
+                className={`inline-flex h-8 min-w-[68px] shrink-0 items-center justify-center rounded-full border bg-white px-3 text-xs font-bold text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 ${
+                  settings.autoSpeak ? 'border-sky-500 ring-2 ring-sky-400/40' : 'border-zinc-300'
+                }`}
+              >
+                {settings.autoSpeak ? (isRtl ? 'مفعّل' : 'ON') : isRtl ? 'متوقف' : 'OFF'}
+              </button>
+            </div>
+          </section>
+
+          {/* 5. شخصية المساعد (Assistant Personality) */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.personality = el;
+            }}
+            data-testid="settings-section-personality"
+            className="rounded-2xl border border-zinc-200 bg-white/95 p-5 shadow-xs dark:border-zinc-800 dark:bg-[#14141A] space-y-3"
+          >
+            <div className="flex items-center gap-2 text-sm font-bold text-zinc-950 dark:text-white">
+              <Sparkles className="h-4 w-4 text-sky-500" />
+              <h3>{strings.sectionPersonality}</h3>
+            </div>
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              {personalityOptions.map((opt) => {
+                const selected = settings.assistantPersonality === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => patchWithFeedback({ assistantPersonality: opt.id })}
+                    aria-pressed={selected}
+                    className={`flex flex-col items-start gap-1 rounded-xl border bg-white p-3.5 text-start text-zinc-900 shadow-xs transition-all hover:bg-zinc-100 ${
+                      selected ? 'border-sky-500 ring-2 ring-sky-400/50' : 'border-zinc-200'
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="text-sm font-bold text-zinc-900">{opt.title}</span>
+                      {selected && <Check className="h-4 w-4 shrink-0 text-sky-600" />}
+                    </div>
+                    <span className="text-xs leading-5 text-zinc-600">{opt.desc}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 6. تعليمات مخصصة (Custom Instructions) */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.custom = el;
+            }}
+            data-testid="settings-section-custom"
+            className="rounded-2xl border border-zinc-200 bg-white/95 p-5 shadow-xs dark:border-zinc-800 dark:bg-[#14141A] space-y-2.5"
+          >
+            <label
+              htmlFor="settings-custom-instruction"
+              className="flex items-center gap-2 text-sm font-bold text-zinc-950 dark:text-white"
+            >
+              <MessageSquareText className="h-4 w-4 text-sky-500" />
+              <span>{strings.customInstructionLabel}</span>
+            </label>
+            <textarea
+              id="settings-custom-instruction"
+              rows={3}
+              value={settings.customInstruction}
+              onChange={(e) => patchWithFeedback({ customInstruction: e.target.value })}
+              placeholder={strings.customInstructionHint}
+              className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-900 outline-none focus:border-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+            />
+          </section>
+
+          {/* 7. الذاكرة (Memory) */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.memory = el;
+            }}
+            data-testid="settings-section-memory"
+            className="rounded-2xl border border-zinc-200 bg-white/95 p-5 shadow-xs dark:border-zinc-800 dark:bg-[#14141A] space-y-4"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-sm font-bold text-zinc-950 dark:text-white">
+                  <Brain className="h-4 w-4 text-sky-500" />
+                  <h3>{strings.memoryTitle}</h3>
+                </div>
+                <p className="mt-1 text-xs leading-5 text-zinc-600 dark:text-zinc-400">
+                  {strings.memoryToggleDesc}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.memoryEnabled}
+                aria-label={strings.memoryToggleLabel}
+                onClick={() => patchWithFeedback({ memoryEnabled: !settings.memoryEnabled })}
+                className={`inline-flex h-8 min-w-[68px] shrink-0 items-center justify-center rounded-full border bg-white px-3 text-xs font-bold text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 ${
+                  settings.memoryEnabled ? 'border-sky-500 ring-2 ring-sky-400/40' : 'border-zinc-300'
+                }`}
+              >
+                {settings.memoryEnabled ? (isRtl ? 'مفعّلة' : 'ON') : isRtl ? 'متوقفة' : 'OFF'}
+              </button>
+            </div>
+
+            {memory.userName || memory.lastTopic || memory.preferences.length > 0 ? (
+              <div className="space-y-2 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 text-xs dark:border-zinc-800 dark:bg-zinc-900/70">
+                {memory.userName && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-zinc-500 dark:text-zinc-400">{strings.memoryNameLabel}:</span>
+                    <span className="font-semibold text-zinc-900 dark:text-white">{memory.userName}</span>
                   </div>
                 )}
-
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-sm">
-                    <label htmlFor="speech-rate" className="font-medium text-zinc-900 dark:text-zinc-100">
-                      {strings.speechRateLabel}
-                    </label>
-                    <span className="font-mono text-xs text-zinc-500 tabular-nums">
-                      {settings.speechRate.toFixed(1)}x
-                    </span>
+                {memory.lastTopic && (
+                  <div className="space-y-0.5">
+                    <span className="text-zinc-500 dark:text-zinc-400">{strings.memoryTopicLabel}:</span>
+                    <p className="text-zinc-800 dark:text-zinc-200">{memory.lastTopic}</p>
                   </div>
-                  <input
-                    id="speech-rate"
-                    type="range"
-                    min={0.6}
-                    max={1.8}
-                    step={0.1}
-                    value={settings.speechRate}
-                    onChange={(e) => onUpdateSettings({ speechRate: Number(e.target.value) })}
-                    className="w-full accent-emerald-600"
-                  />
-                </div>
-
-                <label className="flex cursor-pointer items-center justify-between rounded-xl border border-zinc-200 px-4 py-3 dark:border-zinc-800">
-                  <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                    {strings.autoSpeakLabel}
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={settings.autoSpeak}
-                    onChange={(e) => onUpdateSettings({ autoSpeak: e.target.checked })}
-                    className="h-4 w-4 accent-emerald-600"
-                  />
-                </label>
-              </>
+                )}
+                {memory.preferences.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <span className="text-zinc-500 dark:text-zinc-400">{strings.memoryPrefsLabel}:</span>
+                    <div className="space-y-1.5">
+                      {memory.preferences.map((pref, idx) => (
+                        <div
+                          key={`${pref}-${idx}`}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 dark:border-zinc-700 dark:bg-zinc-900"
+                        >
+                          <span className="truncate text-zinc-800 dark:text-zinc-200">{pref}</span>
+                          <button
+                            type="button"
+                            onClick={() => onRemoveMemoryPreference(idx)}
+                            aria-label={`${strings.delete}: ${pref}`}
+                            className="shrink-0 rounded-md border border-zinc-200 bg-white p-1 text-red-700 hover:bg-red-50"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">{strings.memoryEmpty}</p>
             )}
 
-            {activeTab === 'account' && (
-              <>
-                <div className="space-y-2">
-                  <label
-                    htmlFor="display-name"
-                    className="block text-sm font-medium text-zinc-900 dark:text-zinc-100"
-                  >
-                    {strings.displayNameLabel}
-                  </label>
-                  <input
-                    id="display-name"
-                    type="text"
-                    value={settings.displayName}
-                    onChange={(e) => onUpdateSettings({ displayName: e.target.value })}
-                    className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-900 outline-none focus:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <label
-                    htmlFor="account-email"
-                    className="block text-sm font-medium text-zinc-900 dark:text-zinc-100"
-                  >
-                    {strings.emailLabel}
-                  </label>
-                  <input
-                    id="account-email"
-                    type="email"
-                    dir="ltr"
-                    value={settings.email}
-                    onChange={(e) => onUpdateSettings({ email: e.target.value })}
-                    placeholder="name@example.com"
-                    className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-900 outline-none focus:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
-                  />
-                </div>
-              </>
-            )}
-
-            {activeTab === 'privacy' && (
-              <>
-                <p className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-sm leading-6 text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-300">
-                  {strings.privacyNote}
-                </p>
-
-                {/* Long-Term Smart Memory Card */}
-                <div className="space-y-3 rounded-xl border border-purple-500/30 bg-purple-500/5 p-4 dark:border-purple-500/30 dark:bg-purple-950/20">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-zinc-950 dark:text-white">
-                    <Brain className="h-4 w-4 text-purple-600 dark:text-purple-400" />
-                    <span>{strings.memoryTitle}</span>
-                  </div>
-                  <p className="text-xs leading-5 text-zinc-600 dark:text-zinc-300">
-                    {strings.memoryNote}
-                  </p>
-
-                  {memory.userName || memory.lastTopic || memory.preferences.length > 0 ? (
-                    <div className="space-y-1.5 rounded-lg border border-zinc-200/80 bg-white/80 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-900/70">
-                      {memory.userName && (
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-zinc-500 dark:text-zinc-400">{strings.memoryNameLabel}:</span>
-                          <span className="font-medium text-zinc-900 dark:text-white">{memory.userName}</span>
-                        </div>
-                      )}
-                      {memory.lastTopic && (
-                        <div className="space-y-0.5">
-                          <span className="text-zinc-500 dark:text-zinc-400">{strings.memoryTopicLabel}:</span>
-                          <p className="text-zinc-800 dark:text-zinc-200">{memory.lastTopic}</p>
-                        </div>
-                      )}
-                      {memory.preferences.length > 0 && (
-                        <div className="flex items-center justify-between gap-2 pt-0.5">
-                          <span className="text-zinc-500 dark:text-zinc-400">{strings.memoryPrefsLabel}:</span>
-                          <span className="font-mono text-zinc-800 dark:text-zinc-200 tabular-nums">
-                            {memory.preferences.length}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400">{strings.memoryEmpty}</p>
-                  )}
-
-                  {!confirmClearMemory ? (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmClearMemory(true)}
-                      disabled={!memory.userName && !memory.lastTopic && memory.preferences.length === 0}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-purple-300 bg-white px-4 py-2 text-xs font-medium text-purple-700 transition-colors hover:bg-purple-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-purple-800/70 dark:bg-zinc-900 dark:text-purple-300 dark:hover:bg-purple-950/50"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>{strings.clearMemory}</span>
-                    </button>
-                  ) : (
-                    <div className="space-y-2 rounded-xl border border-red-300 bg-red-50 p-3 dark:border-red-900 dark:bg-red-950/50">
-                      <p className="text-xs text-red-800 dark:text-red-200">{strings.clearMemoryConfirm}</p>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClearMemory();
-                            setConfirmClearMemory(false);
-                          }}
-                          className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700"
-                        >
-                          {strings.delete}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmClearMemory(false)}
-                          className="rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
-                        >
-                          {strings.cancel}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-4 text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
-                  <span>{conversationsCount} {strings.newChat}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{messagesCount} {strings.messagesCount}</span>
-                </div>
-
-                <div className="space-y-2.5 pt-1">
+            {!confirmClearMemory ? (
+              <button
+                type="button"
+                onClick={() => setConfirmClearMemory(true)}
+                disabled={!memory.userName && !memory.lastTopic && memory.preferences.length === 0}
+                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 py-2 text-xs font-semibold text-red-700 shadow-xs transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>{strings.clearMemory}</span>
+              </button>
+            ) : (
+              <div className="space-y-2 rounded-xl border border-red-300 bg-red-50 p-3 dark:border-red-900 dark:bg-red-950/50">
+                <p className="text-xs text-red-800 dark:text-red-200">{strings.clearMemoryConfirm}</p>
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={onExportChats}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 py-2.5 text-sm font-medium text-zinc-800 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800"
+                    onClick={() => {
+                      onClearMemory();
+                      setConfirmClearMemory(false);
+                    }}
+                    className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50"
                   >
-                    <Download className="h-4 w-4" />
-                    <span>{strings.exportChats}</span>
+                    {strings.delete}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearMemory(false)}
+                    className="rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-900 hover:bg-zinc-100"
+                  >
+                    {strings.cancel}
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
 
-                  {!confirmClear ? (
+          {/* 8. الإشعارات (Notifications & Sound Effects) */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.notifications = el;
+            }}
+            data-testid="settings-section-notifications"
+            className="rounded-2xl border border-zinc-200 bg-white/95 p-5 shadow-xs dark:border-zinc-800 dark:bg-[#14141A] space-y-3"
+          >
+            <div className="flex items-center gap-2 text-sm font-bold text-zinc-950 dark:text-white">
+              <Bell className="h-4 w-4 text-sky-500" />
+              <h3>{strings.sectionNotifications}</h3>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-zinc-50/70 px-4 py-3 dark:border-zinc-800 dark:bg-zinc-900/60">
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                  {strings.notificationsToggleLabel}
+                </p>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  {strings.notificationsToggleDesc}
+                  {notifPerm === 'denied' &&
+                    (isRtl ? ' (ممنوعة من إعدادات المتصفح)' : ' (blocked in browser)')}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.notificationsEnabled}
+                aria-label={strings.notificationsToggleLabel}
+                onClick={handleToggleNotifications}
+                className={`inline-flex h-8 min-w-[68px] shrink-0 items-center justify-center rounded-full border bg-white px-3 text-xs font-bold text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 ${
+                  settings.notificationsEnabled
+                    ? 'border-sky-500 ring-2 ring-sky-400/40'
+                    : 'border-zinc-300'
+                }`}
+              >
+                {settings.notificationsEnabled ? (isRtl ? 'مفعّلة' : 'ON') : isRtl ? 'متوقفة' : 'OFF'}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-zinc-50/70 px-4 py-3 dark:border-zinc-800 dark:bg-zinc-900/60">
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                  {strings.soundEffectsLabel}
+                </p>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  {strings.soundEffectsDesc}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.soundEffectsEnabled}
+                aria-label={strings.soundEffectsLabel}
+                onClick={() =>
+                  patchWithFeedback({ soundEffectsEnabled: !settings.soundEffectsEnabled })
+                }
+                className={`inline-flex h-8 min-w-[68px] shrink-0 items-center justify-center rounded-full border bg-white px-3 text-xs font-bold text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 ${
+                  settings.soundEffectsEnabled
+                    ? 'border-sky-500 ring-2 ring-sky-400/40'
+                    : 'border-zinc-300'
+                }`}
+              >
+                {settings.soundEffectsEnabled ? (isRtl ? 'مفعّلة' : 'ON') : isRtl ? 'متوقفة' : 'OFF'}
+              </button>
+            </div>
+          </section>
+
+          {/* 9. الخصوصية (Privacy) */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.privacy = el;
+            }}
+            data-testid="settings-section-privacy"
+            className="rounded-2xl border border-zinc-200 bg-white/95 p-5 shadow-xs dark:border-zinc-800 dark:bg-[#14141A] space-y-3"
+          >
+            <div className="flex items-center gap-2 text-sm font-bold text-zinc-950 dark:text-white">
+              <Lock className="h-4 w-4 text-sky-500" />
+              <h3>{strings.sectionPrivacy}</h3>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-zinc-50/70 px-4 py-3 dark:border-zinc-800 dark:bg-zinc-900/60">
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                  {strings.saveHistoryLabel}
+                </p>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">{strings.saveHistoryDesc}</p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.saveChatHistory}
+                aria-label={strings.saveHistoryLabel}
+                onClick={() => patchWithFeedback({ saveChatHistory: !settings.saveChatHistory })}
+                className={`inline-flex h-8 min-w-[68px] shrink-0 items-center justify-center rounded-full border bg-white px-3 text-xs font-bold text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 ${
+                  settings.saveChatHistory ? 'border-sky-500 ring-2 ring-sky-400/40' : 'border-zinc-300'
+                }`}
+              >
+                {settings.saveChatHistory ? (isRtl ? 'مفعّل' : 'ON') : isRtl ? 'متوقف' : 'OFF'}
+              </button>
+            </div>
+
+            <p className="text-xs leading-5 text-zinc-600 dark:text-zinc-400">{strings.privacyNote}</p>
+
+            <button
+              type="button"
+              onClick={onExportChats}
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 py-2.5 text-sm font-semibold text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100"
+            >
+              <Download className="h-4 w-4" />
+              <span>{strings.exportChats}</span>
+            </button>
+          </section>
+
+          {/* 10. حذف المحادثات (Delete Conversations) */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.deleteChats = el;
+            }}
+            data-testid="settings-section-delete-chats"
+            className="rounded-2xl border border-zinc-200 bg-white/95 p-5 shadow-xs dark:border-zinc-800 dark:bg-[#14141A] space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-bold text-zinc-950 dark:text-white">
+                <Trash2 className="h-4 w-4 text-red-600" />
+                <h3>{strings.sectionDeleteChats}</h3>
+              </div>
+              <span className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
+                {conversationsCount} · {messagesCount} {strings.messagesCount}
+              </span>
+            </div>
+
+            {!confirmClearChats ? (
+              <button
+                type="button"
+                onClick={() => setConfirmClearChats(true)}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-white px-4 py-2.5 text-sm font-semibold text-red-700 shadow-xs transition-colors hover:bg-red-50"
+              >
+                <Trash2 className="h-4 w-4" />
+                <span>{strings.clearAllChats}</span>
+              </button>
+            ) : (
+              <div className="space-y-2.5 rounded-xl border border-red-300 bg-red-50 p-3.5 dark:border-red-900 dark:bg-red-950/50">
+                <p className="text-sm text-red-800 dark:text-red-200">{strings.clearAllConfirm}</p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClearAllChats();
+                      setConfirmClearChats(false);
+                    }}
+                    className="rounded-lg border border-red-300 bg-white px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50"
+                  >
+                    {strings.delete}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearChats(false)}
+                    className="rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-900 hover:bg-zinc-100"
+                  >
+                    {strings.cancel}
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* 11. المساعدة (Help) */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.help = el;
+            }}
+            data-testid="settings-section-help"
+            className="rounded-2xl border border-zinc-200 bg-white/95 p-5 shadow-xs dark:border-zinc-800 dark:bg-[#14141A] space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-bold text-zinc-950 dark:text-white">
+                <HelpCircle className="h-4 w-4 text-sky-500" />
+                <h3>{strings.sectionHelp}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={handleCheckConnection}
+                disabled={connStatus === 'checking'}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 disabled:opacity-60 whitespace-nowrap"
+              >
+                <Wifi className="h-3.5 w-3.5 shrink-0" />
+                <span>{strings.testConnectionLabel}</span>
+              </button>
+            </div>
+
+            {connStatus !== 'idle' && connStatus !== 'checking' && (
+              <p
+                data-testid="help-connection-result"
+                className={`rounded-xl border px-3.5 py-2 text-xs font-medium ${
+                  connStatus === 'ok'
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200'
+                    : 'border-red-300 bg-red-50 text-red-800 dark:border-red-900 dark:bg-red-950/50 dark:text-red-200'
+                }`}
+              >
+                {connStatus === 'ok' ? strings.connectionOkLabel : strings.connectionFailLabel}
+              </p>
+            )}
+
+            <div className="space-y-2">
+              {faqs.map((faq, idx) => {
+                const open = openFaq === idx;
+                return (
+                  <div
+                    key={faq.q}
+                    className="overflow-hidden rounded-xl border border-zinc-200 dark:border-zinc-800"
+                  >
                     <button
                       type="button"
-                      onClick={() => setConfirmClear(true)}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-sm font-medium text-red-700 transition-colors hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-400 dark:hover:bg-red-950/70"
+                      onClick={() => setOpenFaq(open ? null : idx)}
+                      aria-expanded={open}
+                      className="flex w-full items-center justify-between gap-2 bg-white px-3.5 py-2.5 text-start text-xs font-semibold text-zinc-900 transition-colors hover:bg-zinc-100"
                     >
-                      <Trash2 className="h-4 w-4" />
-                      <span>{strings.clearAllChats}</span>
+                      <span>{faq.q}</span>
+                      <ChevronDown
+                        className={`h-4 w-4 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`}
+                      />
                     </button>
-                  ) : (
-                    <div className="space-y-2 rounded-xl border border-red-300 bg-red-50 p-3.5 dark:border-red-900 dark:bg-red-950/50">
-                      <p className="text-sm text-red-800 dark:text-red-200">{strings.clearAllConfirm}</p>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClearAllChats();
-                            setConfirmClear(false);
-                            onClose();
-                          }}
-                          className="rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-red-700"
-                        >
-                          {strings.delete}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmClear(false)}
-                          className="rounded-lg border border-zinc-300 bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
-                        >
-                          {strings.cancel}
-                        </button>
+                    {open && (
+                      <div className="border-t border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-xs leading-5 text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-300">
+                        {faq.a}
                       </div>
-                    </div>
-                  )}
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 12. تسجيل الخروج (Log Out) */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.logout = el;
+            }}
+            data-testid="settings-section-logout"
+            className="rounded-2xl border border-zinc-200 bg-white/95 p-5 shadow-xs dark:border-zinc-800 dark:bg-[#14141A] space-y-3"
+          >
+            <div className="flex items-center gap-2 text-sm font-bold text-zinc-950 dark:text-white">
+              <LogOut className="h-4 w-4 text-red-600" />
+              <h3>{strings.logoutTitle}</h3>
+            </div>
+            <p className="text-xs leading-5 text-zinc-600 dark:text-zinc-400">{strings.logoutDesc}</p>
+
+            {!confirmLogout ? (
+              <button
+                type="button"
+                onClick={() => setConfirmLogout(true)}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-white px-4 py-2.5 text-sm font-semibold text-red-700 shadow-xs transition-colors hover:bg-red-50"
+              >
+                <LogOut className="h-4 w-4" />
+                <span>{strings.sectionLogout}</span>
+              </button>
+            ) : (
+              <div className="space-y-2.5 rounded-xl border border-red-300 bg-red-50 p-3.5 dark:border-red-900 dark:bg-red-950/50">
+                <p className="text-sm text-red-800 dark:text-red-200">{strings.logoutConfirm}</p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmLogout(false);
+                      onLogout();
+                    }}
+                    className="rounded-lg border border-red-300 bg-white px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50"
+                  >
+                    {strings.sectionLogout}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmLogout(false)}
+                    className="rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-900 hover:bg-zinc-100"
+                  >
+                    {strings.cancel}
+                  </button>
                 </div>
-              </>
+              </div>
             )}
-          </div>
+          </section>
         </div>
       </div>
     </div>

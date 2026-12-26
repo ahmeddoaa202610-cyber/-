@@ -21,6 +21,16 @@ import {
   resampleTo16k,
 } from '../utils/audioPcm';
 import { stripMarkdownForSpeech } from '../utils/chatLogic';
+import { computeAudioAmplitudeFromBytes } from '../utils/lipSync';
+import {
+  diagnoseWsFailure,
+  getNextWsRetryDelayMs,
+  type DiagnosedWsFailure,
+  type HealthProbeResult,
+  type WsFailureCategory,
+} from '../utils/wsDiagnostics';
+import type { AssistantPersonality } from '../types';
+import { SpeakingAvatar } from './SpeakingAvatar';
 
 type LiveStatus = 'connecting' | 'listening' | 'thinking' | 'speaking' | 'muted';
 type TransportMode = 'live-ws' | 'http-fallback';
@@ -30,6 +40,8 @@ interface WsDiagnosticInfo {
   closeCode?: number;
   closeReason?: string;
   errorDetail: string;
+  diagnosis: DiagnosedWsFailure;
+  attempts: number;
   fallbackActive: boolean;
 }
 
@@ -49,11 +61,15 @@ interface VoiceModeOverlayProps {
   language: Language;
   voice: AppSettings['geminiVoice'];
   speechRate: number;
+  personality?: AssistantPersonality;
+  customInstruction?: string;
   memoryContext?: string;
   history: ChatMessage[];
   /** Audio element unlocked synchronously on the first tap opening Voice Mode */
   sharedAudioElRef: MutableRefObject<HTMLAudioElement | null>;
 }
+
+const MAX_SILENT_WS_RETRIES = 3;
 
 export function VoiceModeOverlay({
   isActive,
@@ -65,6 +81,8 @@ export function VoiceModeOverlay({
   language,
   voice,
   speechRate,
+  personality = 'friendly',
+  customInstruction = '',
   memoryContext = '',
   history,
   sharedAudioElRef,
@@ -87,14 +105,23 @@ export function VoiceModeOverlay({
   const transportModeRef = useRef<TransportMode>('live-ws');
   const activeWsUrlRef = useRef<string>('');
   const wsConnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wsRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wsAttemptRef = useRef<number>(0);
+  const lastWsCategoryRef = useRef<WsFailureCategory>('unknown');
+  const healthProbeRef = useRef<HealthProbeResult | null>(null);
 
-  // Web Audio Contexts
+  // Web Audio Contexts + Real-Time Output Analyser for lip-sync
   const micCtxRef = useRef<AudioContext | null>(null);
   const playbackCtxRef = useRef<AudioContext | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const scriptProcessorRef = useRef<ScriptProcessorNode | null>(null);
   const silentGainRef = useRef<GainNode | null>(null);
   const playbackGainRef = useRef<GainNode | null>(null);
+  const outputAnalyserRef = useRef<AnalyserNode | null>(null);
+  const voiceAudioElRef = useRef<HTMLAudioElement | null>(null);
+  const mediaElementSourcesRef = useRef<WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>>(
+    new WeakMap()
+  );
 
   // Playback queue & scheduling
   const nextPlayTimeRef = useRef<number>(0);
@@ -139,6 +166,9 @@ export function VoiceModeOverlay({
     if (sharedAudioElRef.current) {
       sharedAudioElRef.current.muted = isSpeakerMuted;
     }
+    if (voiceAudioElRef.current) {
+      voiceAudioElRef.current.muted = isSpeakerMuted;
+    }
     if (isSpeakerMuted && typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
@@ -148,33 +178,66 @@ export function VoiceModeOverlay({
     statusRef.current = status;
   }, [status]);
 
-  // Mobile Web Audio Unlocker: synchronous execution on touch / click
-  const unlockAudioContexts = useCallback(() => {
+  const ensurePlaybackGraph = useCallback((): AudioContext | null => {
     try {
       const AudioContextClass =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
 
       if (!playbackCtxRef.current || playbackCtxRef.current.state === 'closed') {
-        playbackCtxRef.current = new AudioContextClass();
-        const gain = playbackCtxRef.current.createGain();
+        const ctx = new AudioContextClass();
+        playbackCtxRef.current = ctx;
+
+        const gain = ctx.createGain();
         gain.gain.value = speakerMutedRef.current ? 0 : 1;
-        gain.connect(playbackCtxRef.current.destination);
+
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.4;
+
+        gain.connect(analyser);
+        analyser.connect(ctx.destination);
+
         playbackGainRef.current = gain;
+        outputAnalyserRef.current = analyser;
+        nextPlayTimeRef.current = ctx.currentTime;
       }
 
       if (playbackCtxRef.current.state === 'suspended') {
         playbackCtxRef.current.resume().catch(() => {});
       }
 
-      try {
-        const silentBuf = playbackCtxRef.current.createBuffer(1, 1, 22050);
-        const src = playbackCtxRef.current.createBufferSource();
-        src.buffer = silentBuf;
-        src.connect(playbackCtxRef.current.destination);
-        src.start(0);
-      } catch {
-        // ignore
+      return playbackCtxRef.current;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  // Mobile Web Audio Unlocker: synchronous execution on touch / click
+  const unlockAudioContexts = useCallback(() => {
+    try {
+      const ctx = ensurePlaybackGraph();
+      if (ctx) {
+        try {
+          const silentBuf = ctx.createBuffer(1, 1, 22050);
+          const src = ctx.createBufferSource();
+          src.buffer = silentBuf;
+          src.connect(ctx.destination);
+          src.start(0);
+        } catch {
+          // ignore
+        }
+      }
+
+      if (!voiceAudioElRef.current && typeof Audio !== 'undefined') {
+        voiceAudioElRef.current = new Audio();
+        voiceAudioElRef.current.preload = 'auto';
+      }
+      if (voiceAudioElRef.current) {
+        voiceAudioElRef.current
+          .play()
+          .then(() => voiceAudioElRef.current?.pause())
+          .catch(() => {});
       }
 
       if (sharedAudioElRef.current) {
@@ -186,7 +249,7 @@ export function VoiceModeOverlay({
     } catch {
       // ignore
     }
-  }, [sharedAudioElRef]);
+  }, [ensurePlaybackGraph, sharedAudioElRef]);
 
   const clearWatchdog = useCallback(() => {
     if (watchdogTimerRef.current) {
@@ -245,22 +308,36 @@ export function VoiceModeOverlay({
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
-    const audio = sharedAudioElRef.current;
+    const audio = voiceAudioElRef.current;
     if (audio) {
       audio.onplay = null;
       audio.onended = null;
       audio.onerror = null;
       audio.pause();
     }
-  }, [clearWatchdog, sharedAudioElRef]);
+  }, [clearWatchdog]);
 
-  const startSpeakingPulse = useCallback(() => {
+  const startSpeakingPulse = useCallback((useSynthEnvelope = false) => {
     if (pulseRafRef.current !== null) {
       cancelAnimationFrame(pulseRafRef.current);
     }
+    const timeDomainBuf = new Uint8Array(128);
     const tick = () => {
-      if (statusRef.current !== 'speaking') return;
-      setLevel(0.25 + Math.abs(Math.sin(performance.now() / 130)) * 0.55);
+      if (statusRef.current !== 'speaking') {
+        setLevel(0);
+        return;
+      }
+      let amp = 0;
+      if (!useSynthEnvelope && outputAnalyserRef.current) {
+        outputAnalyserRef.current.getByteTimeDomainData(timeDomainBuf);
+        amp = computeAudioAmplitudeFromBytes(timeDomainBuf);
+      }
+      if (useSynthEnvelope) {
+        // Natural cadence modulation when browser SpeechSynthesis is active
+        const t = performance.now();
+        amp = 0.22 + Math.abs(Math.sin(t / 115) * Math.cos(t / 210)) * 0.62;
+      }
+      setLevel(amp);
       pulseRafRef.current = requestAnimationFrame(tick);
     };
     pulseRafRef.current = requestAnimationFrame(tick);
@@ -290,7 +367,7 @@ export function VoiceModeOverlay({
 
       utterance.onstart = () => {
         setStatus('speaking');
-        startSpeakingPulse();
+        startSpeakingPulse(true);
       };
       utterance.onend = () => {
         if (pulseRafRef.current !== null) {
@@ -310,7 +387,7 @@ export function VoiceModeOverlay({
       };
 
       setStatus('speaking');
-      startSpeakingPulse();
+      startSpeakingPulse(true);
       window.speechSynthesis.speak(utterance);
       return true;
     },
@@ -346,6 +423,8 @@ export function VoiceModeOverlay({
             ...payload,
             language,
             voice,
+            personality,
+            customInstruction,
             memoryContext,
             history: recentHistory,
           }),
@@ -383,15 +462,32 @@ export function VoiceModeOverlay({
         }
 
         if (data.audioDataUrl && !speakerMutedRef.current) {
-          const audio = sharedAudioElRef.current || new Audio();
-          sharedAudioElRef.current = audio;
+          const audio = voiceAudioElRef.current || new Audio();
+          voiceAudioElRef.current = audio;
           audio.muted = speakerMutedRef.current;
           audio.playbackRate = speechRate;
           audio.src = data.audioDataUrl;
 
+          // Connect HTML5 Audio element into AnalyserNode so real lip-sync follows voice amplitude
+          let analyserConnected = false;
+          const ctx = ensurePlaybackGraph();
+          if (ctx && playbackGainRef.current) {
+            try {
+              let mediaNode = mediaElementSourcesRef.current.get(audio);
+              if (!mediaNode) {
+                mediaNode = ctx.createMediaElementSource(audio);
+                mediaElementSourcesRef.current.set(audio, mediaNode);
+              }
+              mediaNode.connect(playbackGainRef.current);
+              analyserConnected = true;
+            } catch {
+              analyserConnected = false;
+            }
+          }
+
           audio.onplay = () => {
             setStatus('speaking');
-            startSpeakingPulse();
+            startSpeakingPulse(!analyserConnected);
           };
           audio.onended = () => {
             if (pulseRafRef.current !== null) {
@@ -410,7 +506,7 @@ export function VoiceModeOverlay({
 
           try {
             setStatus('speaking');
-            startSpeakingPulse();
+            startSpeakingPulse(!analyserConnected);
             await audio.play();
             return;
           } catch {
@@ -450,9 +546,11 @@ export function VoiceModeOverlay({
     [
       armWatchdog,
       clearWatchdog,
+      customInstruction,
+      ensurePlaybackGraph,
       language,
       memoryContext,
-      sharedAudioElRef,
+      personality,
       speakFallbackWithBrowser,
       speechRate,
       startSpeakingPulse,
@@ -460,16 +558,35 @@ export function VoiceModeOverlay({
     ]
   );
 
-  // Switch seamlessly into HTTP fallback when WebSocket fails — and immediately clear "ثواني بفكر..."
+  // Switch seamlessly into HTTP fallback when WebSocket fails repeatedly — and immediately clear "ثواني بفكر..."
   const activateHttpFallback = useCallback(
-    (info: { closeCode?: number; closeReason?: string; errorDetail: string }) => {
+    (info: {
+      closeCode?: number;
+      closeReason?: string;
+      errorDetail: string;
+      serverCategory?: WsFailureCategory;
+      attempts?: number;
+    }) => {
       if (wsConnectTimerRef.current) {
         clearTimeout(wsConnectTimerRef.current);
         wsConnectTimerRef.current = null;
       }
+      if (wsRetryTimerRef.current) {
+        clearTimeout(wsRetryTimerRef.current);
+        wsRetryTimerRef.current = null;
+      }
       transportModeRef.current = 'http-fallback';
       setTransportMode('http-fallback');
       wsReadyRef.current = false;
+
+      const diagnosis = diagnoseWsFailure({
+        serverCategory: info.serverCategory ?? lastWsCategoryRef.current,
+        closeCode: info.closeCode,
+        closeReason: info.closeReason,
+        errorDetail: info.errorDetail,
+        isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+        health: healthProbeRef.current,
+      });
 
       const cleanDisplayUrl = activeWsUrlRef.current.split('?')[0] || activeWsUrlRef.current;
       setWsDiagnostic({
@@ -477,6 +594,8 @@ export function VoiceModeOverlay({
         closeCode: info.closeCode,
         closeReason: info.closeReason,
         errorDetail: info.errorDetail,
+        diagnosis,
+        attempts: info.attempts ?? MAX_SILENT_WS_RETRIES + 1,
         fallbackActive: true,
       });
 
@@ -499,34 +618,15 @@ export function VoiceModeOverlay({
         const float32Samples = base64Int16ToFloat32(base64Chunk);
         if (float32Samples.length === 0) return;
 
-        let ctx = playbackCtxRef.current;
-        if (!ctx || ctx.state === 'closed') {
-          const AudioContextClass =
-            window.AudioContext ||
-            (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-          ctx = new AudioContextClass();
-          playbackCtxRef.current = ctx;
-          const gain = ctx.createGain();
-          gain.gain.value = speakerMutedRef.current ? 0 : 1;
-          gain.connect(ctx.destination);
-          playbackGainRef.current = gain;
-          nextPlayTimeRef.current = ctx.currentTime;
-        }
-
-        if (ctx.state === 'suspended') {
-          ctx.resume().catch(() => {});
-        }
+        const ctx = ensurePlaybackGraph();
+        if (!ctx || !playbackGainRef.current) return;
 
         const buffer = ctx.createBuffer(1, float32Samples.length, 24000);
         buffer.getChannelData(0).set(float32Samples);
 
         const source = ctx.createBufferSource();
         source.buffer = buffer;
-        if (playbackGainRef.current) {
-          source.connect(playbackGainRef.current);
-        } else {
-          source.connect(ctx.destination);
-        }
+        source.connect(playbackGainRef.current);
 
         const now = ctx.currentTime;
         const startTime = Math.max(now + 0.015, nextPlayTimeRef.current);
@@ -540,7 +640,7 @@ export function VoiceModeOverlay({
 
         if (statusRef.current !== 'speaking') {
           setStatus('speaking');
-          startSpeakingPulse();
+          startSpeakingPulse(false);
         }
 
         if (turnEndTimerRef.current) {
@@ -561,13 +661,17 @@ export function VoiceModeOverlay({
         console.warn('[playLiveAudioChunk] error:', err);
       }
     },
-    [clearWatchdog, startSpeakingPulse]
+    [clearWatchdog, ensurePlaybackGraph, startSpeakingPulse]
   );
 
   const teardown = useCallback(() => {
     if (wsConnectTimerRef.current) {
       clearTimeout(wsConnectTimerRef.current);
       wsConnectTimerRef.current = null;
+    }
+    if (wsRetryTimerRef.current) {
+      clearTimeout(wsRetryTimerRef.current);
+      wsRetryTimerRef.current = null;
     }
     httpAbortRef.current?.abort();
     httpAbortRef.current = null;
@@ -645,26 +749,29 @@ export function VoiceModeOverlay({
     currentAssistantTurnRef.current = '';
     setLevel(0);
     lastServerErrorRef.current = null;
+    wsAttemptRef.current = 0;
+    lastWsCategoryRef.current = 'unknown';
+    healthProbeRef.current = null;
 
-    // Check server health & API key state
-    fetch(getFullServerUrl('/api/health'))
-      .then((res) => res.json())
-      .then((health) => {
-        if (isCancelled) return;
-        if (!health?.ok || !health?.geminiConfigured) {
-          const msg =
-            language === 'ar'
-              ? 'مفتاح GEMINI_API_KEY غير مضبوط على السيرفر.'
-              : 'GEMINI_API_KEY is not configured on the server.';
-          lastServerErrorRef.current = msg;
-          setNoticeMessage(msg);
-        }
-      })
-      .catch((err) => {
-        if (isCancelled) return;
-        const msg = err instanceof Error ? err.message : String(err);
-        lastServerErrorRef.current = `Health check failed: ${msg}`;
-      });
+    // Probe server health & API key state silently in background for accurate root-cause diagnosis
+    const runHealthProbe = async (): Promise<HealthProbeResult> => {
+      try {
+        const res = await fetch(getFullServerUrl('/api/health'));
+        const health = await res.json();
+        const probe: HealthProbeResult = {
+          reachable: res.ok && Boolean(health?.ok),
+          geminiConfigured: Boolean(health?.geminiConfigured),
+          liveModel: health?.liveModel,
+        };
+        healthProbeRef.current = probe;
+        return probe;
+      } catch {
+        const probe: HealthProbeResult = { reachable: false };
+        healthProbeRef.current = probe;
+        return probe;
+      }
+    };
+    runHealthProbe().catch(() => {});
 
     const recentChatSlice = historyRef.current
       .filter((m) => !m.error && m.type === 'text' && m.content.trim().length > 0)
@@ -672,140 +779,229 @@ export function VoiceModeOverlay({
       .map((m) => `${m.role === 'user' ? 'المستخدم' : 'أحمد'}: ${m.content.trim().slice(0, 150)}`)
       .join('\n');
 
+    // Keep WS handshake URL compact (never bloat query string with long context/memory)
     const wsUrl = getFullWebSocketUrl('/api/live', {
       voice,
       lang: language,
-      memory: memoryContext || '',
-      context: recentChatSlice,
     });
     activeWsUrlRef.current = wsUrl;
 
-    let wsOpened = false;
-    let wsReadyReceived = false;
+    const connectWebSocketAttempt = (attemptIndex: number) => {
+      if (isCancelled) return;
+      wsAttemptRef.current = attemptIndex;
+      wsReadyRef.current = false;
 
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
+      let wsOpened = false;
+      let wsReadyReceived = false;
+      let attemptSettled = false;
 
-    // 5-second connection timeout: if WebSocket does not open/ready, switch automatically to HTTP fallback
-    wsConnectTimerRef.current = setTimeout(() => {
-      if (!isCancelled && !wsReadyReceived) {
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      const handleAttemptFailure = async (failure: {
+        closeCode?: number;
+        closeReason?: string;
+        errorDetail: string;
+        serverCategory?: WsFailureCategory;
+      }) => {
+        if (isCancelled || attemptSettled) return;
+        attemptSettled = true;
+
+        if (wsConnectTimerRef.current) {
+          clearTimeout(wsConnectTimerRef.current);
+          wsConnectTimerRef.current = null;
+        }
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
         try {
           ws.close();
         } catch {
           // ignore
         }
+
+        if (failure.serverCategory && failure.serverCategory !== 'unknown') {
+          lastWsCategoryRef.current = failure.serverCategory;
+        }
+
+        // Probe server health before deciding or showing anything
+        await runHealthProbe().catch(() => {});
+
+        if (isCancelled) return;
+
+        // Retry silently without displaying any error banner until MAX_SILENT_WS_RETRIES exhausted
+        if (attemptIndex < MAX_SILENT_WS_RETRIES) {
+          const waitMs = getNextWsRetryDelayMs(attemptIndex);
+          wsRetryTimerRef.current = setTimeout(() => {
+            if (!isCancelled) {
+              connectWebSocketAttempt(attemptIndex + 1);
+            }
+          }, waitMs);
+          return;
+        }
+
+        // All silent retries exhausted: show diagnosed root cause and run seamlessly via HTTP fallback
         activateHttpFallback({
-          closeCode: 1006,
-          closeReason: language === 'ar' ? 'انتهت مهلة فتح WebSocket (5 ثوانٍ)' : 'WebSocket handshake timed out (5s)',
-          errorDetail: 'WebSocket connection timeout',
+          ...failure,
+          serverCategory: failure.serverCategory ?? lastWsCategoryRef.current,
+          attempts: attemptIndex + 1,
         });
-      }
-    }, 5000);
+      };
 
-    ws.onopen = () => {
-      if (isCancelled) return;
-      wsOpened = true;
-      wsReadyRef.current = true;
-    };
-
-    ws.onmessage = (event) => {
-      if (isCancelled) return;
-      try {
-        const data = JSON.parse(event.data);
-
-        if (data.type === 'ready') {
-          wsReadyReceived = true;
-          if (wsConnectTimerRef.current) {
-            clearTimeout(wsConnectTimerRef.current);
-            wsConnectTimerRef.current = null;
-          }
-          transportModeRef.current = 'live-ws';
-          setTransportMode('live-ws');
-          setWsDiagnostic(null);
-          setNoticeMessage(null);
-          setStatus(micMutedRef.current ? 'muted' : 'listening');
-          clearWatchdog();
-        } else if (data.type === 'input_transcript') {
-          const text = data.text || '';
-          currentUserTurnRef.current += text;
-          setUserTranscript(currentUserTurnRef.current);
-          setStatus('thinking');
-          armWatchdog('input_transcript received');
-        } else if (data.type === 'output_transcript') {
-          clearWatchdog();
-          const text = data.text || '';
-          currentAssistantTurnRef.current += text;
-          setAssistantTranscript(currentAssistantTurnRef.current);
-        } else if (data.type === 'audio' && data.audio) {
-          clearWatchdog();
-          playLiveAudioChunk(data.audio);
-        } else if (data.type === 'interrupted') {
-          stopAllPlayback();
-          currentAssistantTurnRef.current = '';
-          setAssistantTranscript('');
-          setStatus(micMutedRef.current ? 'muted' : 'listening');
-          setLevel(0);
-        } else if (data.type === 'turn_complete') {
-          clearWatchdog();
-          const uText = currentUserTurnRef.current.trim();
-          const aText = currentAssistantTurnRef.current.trim();
-          if (uText && aText) {
-            onSyncVoiceTurnRef.current(uText, aText);
-          }
-          currentUserTurnRef.current = '';
-          currentAssistantTurnRef.current = '';
-        } else if (data.type === 'error') {
-          clearWatchdog();
-          const detail = data.errorDetail || data.message || 'Live server error';
-          lastServerErrorRef.current = detail;
-          activateHttpFallback({
-            errorDetail: detail,
+      // 5.5-second handshake timeout per attempt
+      wsConnectTimerRef.current = setTimeout(() => {
+        if (!isCancelled && !wsReadyReceived) {
+          handleAttemptFailure({
+            closeCode: 1006,
+            closeReason:
+              language === 'ar'
+                ? 'انتهت مهلة مصافحة WebSocket'
+                : 'WebSocket handshake timed out',
+            errorDetail: 'WebSocket connection timeout',
           });
         }
-      } catch {
-        // ignore parse error
-      }
-    };
+      }, 5500);
 
-    ws.onerror = () => {
-      if (isCancelled) return;
-      const detail =
-        lastServerErrorRef.current ||
-        (wsOpened
-          ? language === 'ar'
-            ? 'خطأ في قناة WebSocket'
-            : 'WebSocket stream error'
-          : language === 'ar'
-            ? 'تعذّر فتح اتصال WebSocket'
-            : 'WebSocket failed to open');
-      lastServerErrorRef.current = detail;
-      activateHttpFallback({
-        closeCode: wsOpened ? undefined : 1006,
-        closeReason: detail,
-        errorDetail: detail,
-      });
-    };
+      ws.onopen = () => {
+        if (isCancelled) return;
+        wsOpened = true;
+        wsReadyRef.current = true;
+        // Send rich context/memory/personality over open socket instead of bloating handshake URL
+        try {
+          ws.send(
+            JSON.stringify({
+              type: 'init',
+              memory: memoryContext || '',
+              context: recentChatSlice,
+              personality,
+              customInstruction,
+            })
+          );
+        } catch {
+          // ignore
+        }
+      };
 
-    ws.onclose = (ev) => {
-      if (isCancelled) return;
-      wsReadyRef.current = false;
-      if (ev.code !== 1000 && ev.code !== 1001) {
-        const reason =
-          ev.reason ||
-          (ev.code === 1006
+      ws.onmessage = (event) => {
+        if (isCancelled) return;
+        try {
+          const data = JSON.parse(event.data);
+
+          if (data.type === 'ready') {
+            wsReadyReceived = true;
+            wsAttemptRef.current = 0;
+            lastWsCategoryRef.current = 'unknown';
+            if (wsConnectTimerRef.current) {
+              clearTimeout(wsConnectTimerRef.current);
+              wsConnectTimerRef.current = null;
+            }
+            transportModeRef.current = 'live-ws';
+            setTransportMode('live-ws');
+            setWsDiagnostic(null);
+            setNoticeMessage(null);
+            setStatus(micMutedRef.current ? 'muted' : 'listening');
+            clearWatchdog();
+          } else if (data.type === 'input_transcript') {
+            const text = data.text || '';
+            currentUserTurnRef.current += text;
+            setUserTranscript(currentUserTurnRef.current);
+            setStatus('thinking');
+            armWatchdog('input_transcript received');
+          } else if (data.type === 'output_transcript') {
+            clearWatchdog();
+            const text = data.text || '';
+            currentAssistantTurnRef.current += text;
+            setAssistantTranscript(currentAssistantTurnRef.current);
+          } else if (data.type === 'audio' && data.audio) {
+            clearWatchdog();
+            playLiveAudioChunk(data.audio);
+          } else if (data.type === 'interrupted') {
+            stopAllPlayback();
+            currentAssistantTurnRef.current = '';
+            setAssistantTranscript('');
+            setStatus(micMutedRef.current ? 'muted' : 'listening');
+            setLevel(0);
+          } else if (data.type === 'turn_complete') {
+            clearWatchdog();
+            const uText = currentUserTurnRef.current.trim();
+            const aText = currentAssistantTurnRef.current.trim();
+            if (uText && aText) {
+              onSyncVoiceTurnRef.current(uText, aText);
+            }
+            currentUserTurnRef.current = '';
+            currentAssistantTurnRef.current = '';
+          } else if (data.type === 'error') {
+            clearWatchdog();
+            const detail = data.errorDetail || data.message || 'Live server error';
+            const serverCategory = (data.category as WsFailureCategory) || 'unknown';
+            lastWsCategoryRef.current = serverCategory;
+            lastServerErrorRef.current = detail;
+            handleAttemptFailure({
+              serverCategory,
+              closeCode: 4000,
+              closeReason: data.message || detail,
+              errorDetail: detail,
+            });
+          }
+        } catch {
+          // ignore parse error
+        }
+      };
+
+      ws.onerror = () => {
+        if (isCancelled) return;
+        const detail =
+          lastServerErrorRef.current ||
+          (wsOpened
             ? language === 'ar'
-              ? 'أُغلق الاتصال بدون فتح أو رفض الترقية (1006)'
-              : 'Closed abnormally without handshake (1006)'
+              ? 'خطأ في قناة WebSocket'
+              : 'WebSocket stream error'
             : language === 'ar'
-              ? 'إغلاق غير متوقع'
-              : 'Unexpected close');
-        activateHttpFallback({
-          closeCode: ev.code,
-          closeReason: reason,
-          errorDetail: `${reason} (code ${ev.code})`,
+              ? 'تعذّر فتح اتصال WebSocket'
+              : 'WebSocket failed to open');
+        lastServerErrorRef.current = detail;
+        handleAttemptFailure({
+          closeCode: wsOpened ? undefined : 1006,
+          closeReason: detail,
+          errorDetail: detail,
+          serverCategory: lastWsCategoryRef.current,
         });
-      }
+      };
+
+      ws.onclose = (ev) => {
+        if (isCancelled) return;
+        wsReadyRef.current = false;
+        if (ev.code !== 1000 && ev.code !== 1001) {
+          const reason =
+            ev.reason ||
+            (ev.code === 1006
+              ? language === 'ar'
+                ? 'أُغلق الاتصال بدون فتح أو رفض الترقية (1006)'
+                : 'Closed abnormally without handshake (1006)'
+              : language === 'ar'
+                ? 'إغلاق غير متوقع'
+                : 'Unexpected close');
+          const serverCategory: WsFailureCategory =
+            ev.reason === 'api_key' ||
+            ev.reason === 'model' ||
+            ev.reason === 'quota' ||
+            ev.reason === 'network'
+              ? ev.reason
+              : ev.code === 1007
+                ? 'model'
+                : lastWsCategoryRef.current;
+          handleAttemptFailure({
+            closeCode: ev.code,
+            closeReason: reason,
+            errorDetail: `${reason} (code ${ev.code})`,
+            serverCategory,
+          });
+        }
+      };
     };
+
+    connectWebSocketAttempt(0);
 
     // Initialize Microphone with continuous streaming + WAV buffer fallback
     async function initMicrophone() {
@@ -955,9 +1151,11 @@ export function VoiceModeOverlay({
     activateHttpFallback,
     armWatchdog,
     clearWatchdog,
+    customInstruction,
     isActive,
     language,
     memoryContext,
+    personality,
     playLiveAudioChunk,
     reconnectCount,
     stopAllPlayback,
@@ -1007,24 +1205,6 @@ export function VoiceModeOverlay({
 
   if (!isActive || !isVisible) return null;
 
-  const orbScale =
-    status === 'speaking'
-      ? 1 + level * 0.22
-      : status === 'listening'
-        ? 1 + level * 0.12
-        : status === 'thinking'
-          ? 0.96
-          : 1;
-
-  const orbGlowOpacity =
-    status === 'speaking'
-      ? 0.55 + level * 0.35
-      : status === 'listening'
-        ? 0.32 + level * 0.25
-        : status === 'muted'
-          ? 0.2
-          : 0.28;
-
   const statusText: Record<LiveStatus, string> =
     language === 'ar'
       ? {
@@ -1044,7 +1224,7 @@ export function VoiceModeOverlay({
               ? 'Listening (HTTP fallback mode)...'
               : 'Listening...',
           thinking: 'Thinking...',
-          speaking: 'Speaking...',
+          speaking: 'Ahmed Abou El Nile is speaking',
           muted: 'Microphone muted — you can type below',
         };
 
@@ -1061,7 +1241,7 @@ export function VoiceModeOverlay({
       aria-modal="true"
       aria-label={language === 'ar' ? 'المحادثة الصوتية المباشرة' : 'Live Voice Conversation'}
     >
-      {/* Top Minimal Control Bar */}
+      {/* Top Minimal Control Bar — White buttons with dark icons & dark text */}
       <div className="flex w-full items-center justify-between gap-3 px-4 pt-1 sm:px-6">
         <div className="flex items-center gap-2">
           <button
@@ -1069,7 +1249,7 @@ export function VoiceModeOverlay({
             onClick={onBackToChat}
             aria-label={language === 'ar' ? 'الرجوع للمحادثة الكتابية' : 'Back to text chat'}
             title={language === 'ar' ? 'الرجوع للمحادثة الكتابية' : 'Back to text chat'}
-            className="flex h-10 w-10 items-center justify-center rounded-full bg-zinc-900/90 text-zinc-200 transition-colors hover:bg-zinc-800 hover:text-white"
+            className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-zinc-900 shadow-sm transition-colors hover:bg-zinc-100"
           >
             <MessageSquareText className="h-[18px] w-[18px]" />
           </button>
@@ -1095,10 +1275,8 @@ export function VoiceModeOverlay({
                   ? 'كتم صوت المساعد'
                   : 'Mute assistant voice'
             }
-            className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
-              isSpeakerMuted
-                ? 'bg-amber-500/20 text-amber-300'
-                : 'bg-zinc-900/90 text-zinc-200 hover:bg-zinc-800 hover:text-white'
+            className={`flex h-10 w-10 items-center justify-center rounded-full bg-white text-zinc-900 shadow-sm transition-colors hover:bg-zinc-100 ${
+              isSpeakerMuted ? 'ring-2 ring-amber-400' : ''
             }`}
           >
             {isSpeakerMuted ? <VolumeX className="h-[18px] w-[18px]" /> : <Volume2 className="h-[18px] w-[18px]" />}
@@ -1118,7 +1296,7 @@ export function VoiceModeOverlay({
                 setLevel(0);
               }}
               aria-label={language === 'ar' ? 'مقاطعة الرد' : 'Interrupt response'}
-              className="inline-flex h-10 items-center gap-1.5 rounded-full bg-zinc-900/90 px-3.5 text-xs font-medium text-white transition-colors hover:bg-zinc-800"
+              className="inline-flex h-10 items-center gap-1.5 rounded-full bg-white px-3.5 text-xs font-semibold text-zinc-900 shadow-sm transition-colors hover:bg-zinc-100 whitespace-nowrap"
             >
               <Square className="h-3 w-3 fill-current" />
               <span>{language === 'ar' ? 'مقاطعة' : 'Stop'}</span>
@@ -1130,7 +1308,7 @@ export function VoiceModeOverlay({
               type="button"
               onClick={handleManualRetry}
               aria-label={language === 'ar' ? 'إعادة المحاولة' : 'Retry'}
-              className="inline-flex h-10 items-center gap-1.5 rounded-full bg-purple-600/90 px-3.5 text-xs font-medium text-white transition-colors hover:bg-purple-500"
+              className="inline-flex h-10 items-center gap-1.5 rounded-full bg-white px-3.5 text-xs font-semibold text-zinc-900 shadow-sm transition-colors hover:bg-zinc-100 whitespace-nowrap"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               <span>{language === 'ar' ? 'إعادة المحاولة' : 'Retry'}</span>
@@ -1139,86 +1317,55 @@ export function VoiceModeOverlay({
         </div>
       </div>
 
-      {/* Center Luminous Pink / Purple / White Reactive Orb */}
+      {/* Center Circular Portrait with Sky-Blue/Blue/White Frame & Audio-Driven Lip-Sync */}
       <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
-        <div className="relative flex h-[260px] w-[260px] items-center justify-center sm:h-[300px] sm:w-[300px]">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 rounded-full transition-all duration-150 ease-out"
-            style={{
-              background:
-                'radial-gradient(circle, rgba(244,114,182,0.75) 0%, rgba(168,85,247,0.55) 45%, rgba(0,0,0,0) 72%)',
-              filter: 'blur(38px)',
-              opacity: orbGlowOpacity,
-              transform: `scale(${orbScale * 1.15})`,
-            }}
-          />
-
-          <button
-            type="button"
-            onClick={() => {
-              unlockAudioContexts();
-              if (status === 'speaking') {
-                stopAllPlayback();
-                if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                  wsRef.current.send(JSON.stringify({ type: 'interrupt' }));
-                }
-                setStatus(micMutedRef.current ? 'muted' : 'listening');
-                setLevel(0);
+        <SpeakingAvatar
+          audioLevel={level}
+          isSpeaking={status === 'speaking'}
+          isListening={status === 'listening'}
+          onTap={() => {
+            unlockAudioContexts();
+            if (status === 'speaking') {
+              stopAllPlayback();
+              if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                wsRef.current.send(JSON.stringify({ type: 'interrupt' }));
               }
-            }}
-            aria-label={
-              status === 'speaking'
-                ? language === 'ar'
-                  ? 'اضغط لمقاطعة الرد'
-                  : 'Tap to interrupt'
-                : statusText[status]
+              setStatus(micMutedRef.current ? 'muted' : 'listening');
+              setLevel(0);
             }
-            className="relative h-[190px] w-[190px] rounded-full transition-transform duration-150 ease-out focus:outline-none sm:h-[220px] sm:w-[220px]"
-            style={{
-              transform: `scale(${orbScale})`,
-              background:
-                'radial-gradient(circle at 38% 32%, #ffffff 0%, #fce7f3 20%, #f472b6 48%, #a855f7 76%, #6b21a8 100%)',
-              boxShadow:
-                '0 0 60px rgba(244, 114, 182, 0.45), 0 0 110px rgba(168, 85, 247, 0.35), inset 0 0 38px rgba(255, 255, 255, 0.7)',
-            }}
-          >
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-[14%] rounded-full"
-              style={{
-                background:
-                  'radial-gradient(circle at 50% 42%, rgba(255,255,255,0.92) 0%, rgba(251,207,232,0.45) 45%, rgba(192,132,252,0) 78%)',
-                filter: 'blur(10px)',
-              }}
-            />
-          </button>
-        </div>
+          }}
+          ariaLabel={
+            status === 'speaking'
+              ? language === 'ar'
+                ? 'اضغط لمقاطعة الرد'
+                : 'Tap to interrupt'
+              : statusText[status]
+          }
+        />
 
         <p className="mt-5 text-sm font-medium text-zinc-300">{statusText[status]}</p>
 
-        {/* WebSocket diagnostics printed clearly on screen when WebSocket fails */}
+        {/* WebSocket diagnostics — shown ONLY after all automatic silent retries fail */}
         {wsDiagnostic && (
           <div
             data-testid="ws-diagnostic-box"
             dir="ltr"
-            className="mt-3 max-w-md rounded-xl bg-zinc-900/90 border border-zinc-800 px-3.5 py-2 text-left text-[11px] leading-4 text-zinc-300 shadow"
+            className="mt-3 max-w-md rounded-xl border border-zinc-800 bg-zinc-900/90 px-3.5 py-2 text-left text-[11px] leading-4 text-zinc-300 shadow"
           >
-            <p className="font-semibold text-amber-300" dir={language === 'ar' ? 'rtl' : 'ltr'}>
-              {language === 'ar'
-                ? 'تعذّر فتح WebSocket — تم التحويل تلقائياً لطلب HTTP العادي:'
-                : 'WebSocket failed — switched automatically to HTTP fallback:'}
+            <p className="font-semibold text-sky-300" dir={language === 'ar' ? 'rtl' : 'ltr'}>
+              {language === 'ar' ? wsDiagnostic.diagnosis.titleAr : wsDiagnostic.diagnosis.titleEn}
             </p>
-            <p className="mt-1 break-all text-zinc-400">WS URL: {wsDiagnostic.url}</p>
-            <p className="text-zinc-400">
-              Code: {wsDiagnostic.closeCode ?? 'none'} | Reason:{' '}
-              {wsDiagnostic.closeReason || wsDiagnostic.errorDetail}
+            <p className="mt-0.5 text-zinc-300" dir={language === 'ar' ? 'rtl' : 'ltr'}>
+              {language === 'ar' ? wsDiagnostic.diagnosis.reasonAr : wsDiagnostic.diagnosis.reasonEn}
+            </p>
+            <p className="mt-1 break-all text-zinc-400">
+              WS URL: {wsDiagnostic.url} · Code: {wsDiagnostic.closeCode ?? 'none'} · Attempts: {wsDiagnostic.attempts}
             </p>
           </div>
         )}
 
         {noticeMessage && (
-          <div className="mt-3 max-w-md rounded-2xl bg-zinc-900/90 border border-zinc-800 px-4 py-2 text-center shadow-lg">
+          <div className="mt-3 max-w-md rounded-2xl border border-zinc-800 bg-zinc-900/90 px-4 py-2 text-center shadow-lg">
             <p className="text-xs leading-5 text-amber-200/90">{noticeMessage}</p>
           </div>
         )}
@@ -1227,24 +1374,24 @@ export function VoiceModeOverlay({
           <div className="mt-3 max-w-md space-y-1 px-2 text-center text-xs leading-5 text-zinc-400">
             {userTranscript && <p className="truncate text-zinc-300">{userTranscript}</p>}
             {assistantTranscript && (
-              <p className="line-clamp-2 text-pink-200/90">{assistantTranscript.slice(-180)}</p>
+              <p className="line-clamp-2 text-sky-200/90">{assistantTranscript.slice(-180)}</p>
             )}
           </div>
         )}
       </div>
 
-      {/* Bottom Dock */}
+      {/* Bottom Dock — White buttons with dark icons */}
       <div className="w-full px-3 pt-2 sm:px-5">
         <div className="mx-auto flex w-full max-w-lg items-center gap-2.5">
           <form
             onSubmit={handleTypedSubmit}
-            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-full bg-zinc-900 px-2 py-1.5 border border-zinc-800/90 focus-within:border-zinc-600"
+            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-full border border-zinc-800/90 bg-zinc-900 px-2 py-1.5 focus-within:border-zinc-500"
           >
             <button
               type="button"
               onClick={onPickAttachment}
               aria-label={language === 'ar' ? 'إضافة مرفق' : 'Add attachment'}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-white"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-zinc-900 transition-colors hover:bg-zinc-100"
             >
               <Plus className="h-5 w-5" />
             </button>
@@ -1255,14 +1402,14 @@ export function VoiceModeOverlay({
               onChange={(e) => setTypedInput(e.target.value)}
               placeholder={language === 'ar' ? 'اسأل أحمد أبو النيل' : 'Ask Ahmed Abou El Nile'}
               aria-label={language === 'ar' ? 'اسأل أحمد أبو النيل' : 'Ask Ahmed Abou El Nile'}
-              className="min-w-0 flex-1 bg-transparent px-1 text-sm text-white placeholder:text-zinc-400 outline-none"
+              className="min-w-0 flex-1 bg-transparent px-1.5 text-sm text-white placeholder:text-zinc-400 outline-none"
             />
 
             {typedInput.trim().length > 0 && (
               <button
                 type="submit"
                 aria-label={language === 'ar' ? 'إرسال' : 'Send'}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-black transition-transform active:scale-95"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-zinc-900 transition-transform hover:bg-zinc-100 active:scale-95"
               >
                 <ArrowUp className="h-4 w-4" />
               </button>
@@ -1290,10 +1437,8 @@ export function VoiceModeOverlay({
                   ? 'كتم الميكروفون'
                   : 'Mute microphone'
             }
-            className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full transition-colors ${
-              isMicMuted
-                ? 'bg-zinc-800 text-zinc-400 border border-zinc-700'
-                : 'bg-zinc-800 text-white hover:bg-zinc-700'
+            className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white text-zinc-900 shadow-sm transition-colors hover:bg-zinc-100 ${
+              isMicMuted ? 'ring-2 ring-zinc-400' : ''
             }`}
           >
             {isMicMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
@@ -1306,7 +1451,7 @@ export function VoiceModeOverlay({
               onEndCall();
             }}
             aria-label={language === 'ar' ? 'إنهاء المكالمة' : 'End call'}
-            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white text-black transition-transform hover:bg-zinc-200 active:scale-95"
+            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white text-zinc-900 shadow-sm transition-transform hover:bg-zinc-100 active:scale-95"
           >
             <X className="h-6 w-6" strokeWidth={2.2} />
           </button>

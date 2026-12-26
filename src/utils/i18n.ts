@@ -100,6 +100,55 @@ export interface UiStrings {
   clearMemory: string;
   clearMemoryConfirm: string;
   memoryCleared: string;
+  back: string;
+  settingsSubtitle: string;
+  sectionAccount: string;
+  sectionAppearance: string;
+  sectionLanguage: string;
+  sectionVoice: string;
+  sectionPersonality: string;
+  sectionCustomInstruction: string;
+  sectionMemory: string;
+  sectionNotifications: string;
+  sectionPrivacy: string;
+  sectionDeleteChats: string;
+  sectionHelp: string;
+  sectionLogout: string;
+  personalityFriendly: string;
+  personalityFriendlyDesc: string;
+  personalityFormal: string;
+  personalityFormalDesc: string;
+  personalityConcise: string;
+  personalityConciseDesc: string;
+  personalityCreative: string;
+  personalityCreativeDesc: string;
+  memoryToggleLabel: string;
+  memoryToggleDesc: string;
+  notificationsToggleLabel: string;
+  notificationsToggleDesc: string;
+  soundEffectsLabel: string;
+  soundEffectsDesc: string;
+  saveHistoryLabel: string;
+  saveHistoryDesc: string;
+  testVoiceLabel: string;
+  testVoiceSample: string;
+  helpFaq1Q: string;
+  helpFaq1A: string;
+  helpFaq2Q: string;
+  helpFaq2A: string;
+  helpFaq3Q: string;
+  helpFaq3A: string;
+  testConnectionLabel: string;
+  connectionOkLabel: string;
+  connectionFailLabel: string;
+  logoutTitle: string;
+  logoutDesc: string;
+  logoutConfirm: string;
+  loginTitle: string;
+  loginSubtitle: string;
+  loginButton: string;
+  continueGuest: string;
+  settingsSaved: string;
 }
 
 const AR: UiStrings = {
@@ -213,6 +262,55 @@ const AR: UiStrings = {
   clearMemory: 'حذف الذاكرة الشخصية بالكامل',
   clearMemoryConfirm: 'هل تريد حذف اسمك وآخر موضوع وجميع تفضيلاتك المحفوظة نهائياً؟',
   memoryCleared: 'تم حذف الذاكرة الشخصية بالكامل.',
+  back: 'رجوع',
+  settingsSubtitle: 'خصّص الحساب، الصوت، شخصية المساعد، والخصوصية',
+  sectionAccount: 'الحساب',
+  sectionAppearance: 'المظهر',
+  sectionLanguage: 'اللغة',
+  sectionVoice: 'الصوت وسرعته',
+  sectionPersonality: 'شخصية المساعد',
+  sectionCustomInstruction: 'تعليمات مخصصة',
+  sectionMemory: 'الذاكرة',
+  sectionNotifications: 'الإشعارات',
+  sectionPrivacy: 'الخصوصية',
+  sectionDeleteChats: 'حذف المحادثات',
+  sectionHelp: 'المساعدة',
+  sectionLogout: 'تسجيل الخروج',
+  personalityFriendly: 'ودود ومصري طبيعي',
+  personalityFriendlyDesc: 'يتكلم بالعامية المصرية الدافئة والأسلوب القريب.',
+  personalityFormal: 'رسمي ومهني',
+  personalityFormalDesc: 'لغة مرتبة وواضحة ومناسبة للعمل والدراسة.',
+  personalityConcise: 'مختصر ومباشر',
+  personalityConciseDesc: 'إجابات سريعة في صلب الموضوع بدون إطالة.',
+  personalityCreative: 'إبداعي ومُلهم',
+  personalityCreativeDesc: 'أفكار جديدة وتشبيهات ذكية وأسلوب حيوي.',
+  memoryToggleLabel: 'تفعيل الذاكرة الذكية',
+  memoryToggleDesc: 'تذكّر اسمك وتفضيلاتك العامة لتحسين الردود تلقائياً.',
+  notificationsToggleLabel: 'إشعارات الردود الجديدة',
+  notificationsToggleDesc: 'إرسال تنبيه عند اكتمال الرد أثناء وجودك في تبويب آخر.',
+  soundEffectsLabel: 'المؤثرات الصوتية الخفيفة',
+  soundEffectsDesc: 'تشغيل نغمة هادئة عند بدء التسجيل أو وصول الإشعارات.',
+  saveHistoryLabel: 'حفظ سجل المحادثات على الجهاز',
+  saveHistoryDesc: 'الاحتفاظ بالمحادثات بعد إغلاق التطبيق أو إعادة فتحه.',
+  testVoiceLabel: 'تجربة الصوت الحالي',
+  testVoiceSample: 'أهلاً بيك، أنا أحمد أبو النيل وجاهز أساعدك دلوقتي.',
+  helpFaq1Q: 'كيف تعمل المكالمة الصوتية المباشرة؟',
+  helpFaq1A: 'اضغط على زر الموجات الصوتية بجانب مربع الكتابة لبدء مكالمة مباشرة، وإذا تعذّر الاتصال المباشر يتحول تلقائياً للوضع البديل بدون توقف.',
+  helpFaq2Q: 'كيف أتحكم في أسلوب المساعد؟',
+  helpFaq2A: 'يمكنك اختيار شخصية المساعد وكتابة تعليمات مخصصة من صفحة الإعدادات لتطبيقها فوراً على المحادثات الكتابية والصوتية.',
+  helpFaq3Q: 'أين تُحفظ بياناتي؟',
+  helpFaq3A: 'تُحفظ تفضيلاتك وذاكرتك محلياً على جهازك، ويمكنك حذف المحادثات أو الذاكرة في أي وقت بضغطة واحدة.',
+  testConnectionLabel: 'فحص الاتصال بالخادم',
+  connectionOkLabel: 'الخادم متصل ومفاتيح التشغيل جاهزة',
+  connectionFailLabel: 'تعذّر الوصول للخادم حالياً',
+  logoutTitle: 'تسجيل الخروج من الحساب',
+  logoutDesc: 'سيتم إنهاء جلستك الحالية ومسح المحادثات المفتوحة مع إمكانية تسجيل الدخول مجدداً في أي وقت.',
+  logoutConfirm: 'هل تريد تسجيل الخروج الآن؟',
+  loginTitle: 'تسجيل الدخول إلى أحمد أبو النيل',
+  loginSubtitle: 'أدخل اسمك وبريدك الإلكتروني للمتابعة وحفظ تفضيلاتك.',
+  loginButton: 'تسجيل الدخول',
+  continueGuest: 'المتابعة كضيف',
+  settingsSaved: 'تم حفظ الإعدادات',
 };
 
 const EN: UiStrings = {
@@ -326,6 +424,55 @@ const EN: UiStrings = {
   clearMemory: 'Delete all personal memory',
   clearMemoryConfirm: 'Permanently delete your saved name, last topic, and all preferences?',
   memoryCleared: 'All personal memory has been deleted.',
+  back: 'Back',
+  settingsSubtitle: 'Customize your account, voice, assistant persona, and privacy',
+  sectionAccount: 'Account',
+  sectionAppearance: 'Appearance',
+  sectionLanguage: 'Language',
+  sectionVoice: 'Voice & Speed',
+  sectionPersonality: 'Assistant Personality',
+  sectionCustomInstruction: 'Custom Instructions',
+  sectionMemory: 'Memory',
+  sectionNotifications: 'Notifications',
+  sectionPrivacy: 'Privacy',
+  sectionDeleteChats: 'Delete Conversations',
+  sectionHelp: 'Help',
+  sectionLogout: 'Log Out',
+  personalityFriendly: 'Warm & Natural Egyptian',
+  personalityFriendlyDesc: 'Friendly, conversational tone with natural warmth.',
+  personalityFormal: 'Formal & Professional',
+  personalityFormalDesc: 'Clear, structured tone suited for work and study.',
+  personalityConcise: 'Concise & Direct',
+  personalityConciseDesc: 'Brief, straight-to-the-point answers.',
+  personalityCreative: 'Creative & Inspiring',
+  personalityCreativeDesc: 'Fresh ideas, vivid examples, and expressive phrasing.',
+  memoryToggleLabel: 'Enable Smart Memory',
+  memoryToggleDesc: 'Remember your name and general preferences automatically.',
+  notificationsToggleLabel: 'Reply Notifications',
+  notificationsToggleDesc: 'Notify when a response completes while in another tab.',
+  soundEffectsLabel: 'Subtle Sound Effects',
+  soundEffectsDesc: 'Play a gentle chime when notifications or voice events fire.',
+  saveHistoryLabel: 'Save Chat History Locally',
+  saveHistoryDesc: 'Keep your conversations saved after closing or reopening the app.',
+  testVoiceLabel: 'Test Selected Voice',
+  testVoiceSample: 'Hello! I am Ahmed Abou El Nile AI, ready to help you right now.',
+  helpFaq1Q: 'How does Live Voice Call work?',
+  helpFaq1A: 'Tap the audio wave button next to the composer to start a live call. If live WebSocket is unavailable, it automatically switches to HTTP fallback.',
+  helpFaq2Q: 'How do I customize assistant behavior?',
+  helpFaq2A: 'Choose an Assistant Personality and write Custom Instructions in Settings; both apply immediately to text and voice chats.',
+  helpFaq3Q: 'Where is my data stored?',
+  helpFaq3A: 'Your preferences and memory are stored locally on your device, and you can delete conversations or memory anytime.',
+  testConnectionLabel: 'Test Server Connection',
+  connectionOkLabel: 'Server is reachable and ready',
+  connectionFailLabel: 'Unable to reach server right now',
+  logoutTitle: 'Log Out of Account',
+  logoutDesc: 'Signs out of your current session and clears open chats. You can sign back in anytime.',
+  logoutConfirm: 'Log out now?',
+  loginTitle: 'Sign in to Ahmed Abou El Nile AI',
+  loginSubtitle: 'Enter your name and email to continue with your saved preferences.',
+  loginButton: 'Sign In',
+  continueGuest: 'Continue as Guest',
+  settingsSaved: 'Settings saved',
 };
 
 export function getStrings(language: Language): UiStrings {

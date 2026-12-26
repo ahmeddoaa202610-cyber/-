@@ -404,3 +404,97 @@ export function formatGeminiError(err: unknown, language: 'ar' | 'en' = 'ar'): {
         : 'Things are busy right now, please try again in a moment.',
   };
 }
+
+export type LiveErrorCategory = 'api_key' | 'model' | 'quota' | 'network' | 'unknown';
+
+export interface LiveErrorClassification {
+  category: LiveErrorCategory;
+  code: string;
+  messageAr: string;
+  messageEn: string;
+  detail: string;
+}
+
+export function classifyLiveError(err: unknown, hasApiKey = true): LiveErrorClassification {
+  const detail = err instanceof Error ? err.message : String(err || '');
+  const lower = detail.toLowerCase();
+
+  if (
+    !hasApiKey ||
+    lower.includes('missing_api_key') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('invalid api key') ||
+    lower.includes('permission_denied') ||
+    lower.includes('401') ||
+    lower.includes('403')
+  ) {
+    return {
+      category: 'api_key',
+      code: 'API_KEY_ERROR',
+      messageAr: 'مشكلة في مفتاح Gemini API (غير مضبوط أو غير صالح).',
+      messageEn: 'Gemini API key is missing, invalid, or lacks permission.',
+      detail: detail || 'MISSING_API_KEY',
+    };
+  }
+
+  if (
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota') ||
+    lower.includes('rate limit') ||
+    lower.includes('too many requests') ||
+    lower.includes('429')
+  ) {
+    return {
+      category: 'quota',
+      code: 'QUOTA_EXCEEDED',
+      messageAr: 'تم الوصول للحد الأقصى للحصة أو الطلبات الحالية.',
+      messageEn: 'Live API quota or rate limit exceeded.',
+      detail: detail || 'RESOURCE_EXCEEDED',
+    };
+  }
+
+  if (
+    lower.includes('not_found') ||
+    lower.includes('404') ||
+    lower.includes('invalid_argument') ||
+    lower.includes('1007') ||
+    (lower.includes('model') && (lower.includes('not found') || lower.includes('unsupported')))
+  ) {
+    return {
+      category: 'model',
+      code: 'MODEL_OR_CONFIG_ERROR',
+      messageAr: 'مشكلة في اسم الموديل أو إعدادات الصوت المباشر.',
+      messageEn: 'Live model name or voice configuration error.',
+      detail: detail || 'MODEL_OR_CONFIG_ERROR',
+    };
+  }
+
+  if (
+    lower.includes('enotfound') ||
+    lower.includes('econnrefused') ||
+    lower.includes('etimedout') ||
+    lower.includes('econnreset') ||
+    lower.includes('fetch failed') ||
+    lower.includes('network') ||
+    lower.includes('timeout') ||
+    lower.includes('socket')
+  ) {
+    return {
+      category: 'network',
+      code: 'NETWORK_ERROR',
+      messageAr: 'تعذّر الاتصال بخدمة Gemini عبر الشبكة الحالية.',
+      messageEn: 'Network error connecting to Gemini Live service.',
+      detail: detail || 'NETWORK_ERROR',
+    };
+  }
+
+  return {
+    category: 'unknown',
+    code: 'LIVE_CONNECT_ERROR',
+    messageAr: 'تعذّر بدء جلسة الصوت المباشر حالياً.',
+    messageEn: 'Unable to start live voice session right now.',
+    detail: detail || 'UNKNOWN_LIVE_ERROR',
+  };
+}
+

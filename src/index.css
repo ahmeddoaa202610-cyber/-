@@ -39,19 +39,19 @@
   }
 }
 
-@keyframes pinkPulse {
+@keyframes skyPulse {
   0%, 100% {
     transform: scale(0.88);
-    opacity: 0.65;
+    opacity: 0.7;
   }
   50% {
-    transform: scale(1.15);
+    transform: scale(1.16);
     opacity: 1;
   }
 }
 
-.animate-pink-pulse {
-  animation: pinkPulse 1.15s ease-in-out infinite;
+.animate-sky-pulse {
+  animation: skyPulse 1.15s ease-in-out infinite;
 }
 
 @keyframes lineFadeIn {
@@ -73,7 +73,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-pink-pulse,
+  .animate-sky-pulse,
   .animate-line-in {
     animation: none;
     opacity: 1;

@@ -177,7 +177,7 @@ export const MessageItem = memo(function MessageItem({
               <button
                 type="button"
                 onClick={onRetry}
-                className="inline-flex items-center gap-1.5 rounded-full border border-zinc-600/80 bg-black/40 px-3.5 py-1.5 text-xs font-medium text-zinc-100 transition-colors hover:bg-zinc-800/80"
+                className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 <span>{strings.retry}</span>
@@ -211,7 +211,7 @@ export const MessageItem = memo(function MessageItem({
                   <button
                     type="button"
                     onClick={handleDownloadImage}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-800 whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 whitespace-nowrap"
                   >
                     <Download className="h-3.5 w-3.5" />
                     <span>{strings.downloadImage}</span>
@@ -221,7 +221,7 @@ export const MessageItem = memo(function MessageItem({
                       type="button"
                       onClick={() => onEditImage(message)}
                       disabled={isBusy}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 disabled:opacity-50 whitespace-nowrap"
                     >
                       <Wand2 className="h-3.5 w-3.5" />
                       <span>{strings.editImage}</span>
@@ -232,7 +232,7 @@ export const MessageItem = memo(function MessageItem({
                       type="button"
                       onClick={() => onRegenerateImage(message)}
                       disabled={isBusy}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 disabled:opacity-50 whitespace-nowrap"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                       <span>{strings.regenerateImage}</span>
@@ -251,7 +251,7 @@ export const MessageItem = memo(function MessageItem({
                   data-testid="thinking-dot"
                   role="status"
                   aria-label={strings.thinking}
-                  className="inline-block h-3.5 w-3.5 rounded-full bg-pink-400 animate-pink-pulse"
+                  className="inline-block h-4 w-4 rounded-full bg-gradient-to-br from-white via-sky-300 to-blue-600 shadow-[0_0_12px_rgba(56,189,248,0.75)] animate-sky-pulse"
                 />
               </div>
             ) : (
@@ -267,19 +267,19 @@ export const MessageItem = memo(function MessageItem({
         {/* Action toolbar beneath every non-error assistant reply as small icons without box:
             1. Copy  2. Like  3. Dislike  4. Read Aloud  5. Share  6. More Options */}
         {!message.isStreaming && !message.error && message.content && message.type === 'text' && (
-          <div className="inline-flex flex-wrap items-center gap-1.5 pt-1 text-zinc-300">
+          <div className="inline-flex flex-wrap items-center gap-1.5 pt-1 text-zinc-900">
             {/* 1. Copy */}
             <button
               type="button"
               onClick={() => handleCopy(false)}
               aria-label={copied ? strings.copied : strings.copy}
               title={copied ? strings.copied : strings.copy}
-              className="flex h-7 w-7 items-center justify-center transition-colors hover:text-white"
+              className="flex h-7 w-7 items-center justify-center rounded-full border border-zinc-200/80 bg-white text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100"
             >
               {copied ? (
-                <Check className="h-[15px] w-[15px] text-emerald-400" />
+                <Check className="h-[14px] w-[14px] text-emerald-700" />
               ) : (
-                <Copy className="h-[15px] w-[15px]" />
+                <Copy className="h-[14px] w-[14px]" />
               )}
             </button>
 
@@ -290,12 +290,12 @@ export const MessageItem = memo(function MessageItem({
               aria-label={strings.like}
               title={strings.like}
               aria-pressed={message.feedback === 'like'}
-              className={`flex h-7 w-7 items-center justify-center transition-colors ${
-                message.feedback === 'like' ? 'text-emerald-400' : 'hover:text-zinc-100'
+              className={`flex h-7 w-7 items-center justify-center rounded-full border border-zinc-200/80 bg-white shadow-xs transition-colors hover:bg-zinc-100 ${
+                message.feedback === 'like' ? 'ring-2 ring-emerald-600 text-emerald-700' : 'text-zinc-900'
               }`}
             >
               <ThumbsUp
-                className={`h-[15px] w-[15px] ${message.feedback === 'like' ? 'fill-current' : ''}`}
+                className={`h-[14px] w-[14px] ${message.feedback === 'like' ? 'fill-current' : ''}`}
               />
             </button>
 
@@ -306,12 +306,12 @@ export const MessageItem = memo(function MessageItem({
               aria-label={strings.dislike}
               title={strings.dislike}
               aria-pressed={message.feedback === 'dislike'}
-              className={`flex h-7 w-7 items-center justify-center transition-colors ${
-                message.feedback === 'dislike' ? 'text-red-400' : 'hover:text-zinc-100'
+              className={`flex h-7 w-7 items-center justify-center rounded-full border border-zinc-200/80 bg-white shadow-xs transition-colors hover:bg-zinc-100 ${
+                message.feedback === 'dislike' ? 'ring-2 ring-red-600 text-red-700' : 'text-zinc-900'
               }`}
             >
               <ThumbsDown
-                className={`h-[15px] w-[15px] ${message.feedback === 'dislike' ? 'fill-current' : ''}`}
+                className={`h-[14px] w-[14px] ${message.feedback === 'dislike' ? 'fill-current' : ''}`}
               />
             </button>
 
@@ -335,17 +335,17 @@ export const MessageItem = memo(function MessageItem({
                       : strings.speak
                 }
                 aria-pressed={isReading}
-                className={`flex h-7 w-7 items-center justify-center transition-colors ${
-                  isReading ? 'text-purple-400' : 'hover:text-zinc-100'
+                className={`flex h-7 w-7 items-center justify-center rounded-full border border-zinc-200/80 bg-white shadow-xs transition-colors hover:bg-zinc-100 ${
+                  isReading ? 'ring-2 ring-sky-600 text-sky-700' : 'text-zinc-900'
                 }`}
               >
                 {speechStatus === 'playing' ? (
-                  <Pause className="h-[15px] w-[15px]" />
+                  <Pause className="h-[14px] w-[14px]" />
                 ) : speechStatus === 'paused' ? (
-                  <Play className="h-[15px] w-[15px]" />
+                  <Play className="h-[14px] w-[14px]" />
                 ) : (
                   <Volume2
-                    className={`h-[15px] w-[15px] ${speechStatus === 'loading' ? 'animate-pulse' : ''}`}
+                    className={`h-[14px] w-[14px] ${speechStatus === 'loading' ? 'animate-pulse' : ''}`}
                   />
                 )}
               </button>
@@ -358,12 +358,12 @@ export const MessageItem = memo(function MessageItem({
                 onClick={handleShare}
                 aria-label={shared ? strings.shared : strings.share}
                 title={shared ? strings.shared : strings.share}
-                className="flex h-7 w-7 items-center justify-center transition-colors hover:text-zinc-100"
+                className="flex h-7 w-7 items-center justify-center rounded-full border border-zinc-200/80 bg-white text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100"
               >
                 {shared ? (
-                  <Check className="h-[15px] w-[15px] text-emerald-400" />
+                  <Check className="h-[14px] w-[14px] text-emerald-700" />
                 ) : (
-                  <Share2 className="h-[15px] w-[15px]" />
+                  <Share2 className="h-[14px] w-[14px]" />
                 )}
               </button>
             )}
@@ -377,15 +377,15 @@ export const MessageItem = memo(function MessageItem({
                 title={strings.moreOptions}
                 aria-expanded={menuOpen}
                 aria-haspopup="menu"
-                className="flex h-7 w-7 items-center justify-center transition-colors hover:text-white"
+                className="flex h-7 w-7 items-center justify-center rounded-full border border-zinc-200/80 bg-white text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100"
               >
-                <MoreVertical className="h-[15px] w-[15px]" />
+                <MoreVertical className="h-[14px] w-[14px]" />
               </button>
 
               {menuOpen && (
                 <div
                   role="menu"
-                  className="absolute bottom-9 end-0 z-30 min-w-[175px] overflow-hidden rounded-xl border border-zinc-800 bg-[#1C1C20] py-1 shadow-xl text-zinc-200"
+                  className="absolute bottom-9 end-0 z-30 min-w-[175px] overflow-hidden rounded-xl border border-zinc-200 bg-white py-1 shadow-xl text-zinc-900"
                 >
                   {(isLastAssistant || message.error) && onRetry && !isBusy && (
                     <button
@@ -395,7 +395,7 @@ export const MessageItem = memo(function MessageItem({
                         setMenuOpen(false);
                         onRetry();
                       }}
-                      className="flex w-full items-center gap-2.5 px-3 py-2 text-start text-xs transition-colors hover:bg-zinc-800"
+                      className="flex w-full items-center gap-2.5 bg-white px-3 py-2 text-start text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-100"
                     >
                       <RefreshCw className="h-3.5 w-3.5 shrink-0" />
                       <span>{strings.retry}</span>
@@ -409,7 +409,7 @@ export const MessageItem = memo(function MessageItem({
                         setMenuOpen(false);
                         handleCopy(true);
                       }}
-                      className="flex w-full items-center gap-2.5 px-3 py-2 text-start text-xs transition-colors hover:bg-zinc-800"
+                      className="flex w-full items-center gap-2.5 bg-white px-3 py-2 text-start text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-100"
                     >
                       <Copy className="h-3.5 w-3.5 shrink-0" />
                       <span>{strings.copyPlainText}</span>
@@ -423,7 +423,7 @@ export const MessageItem = memo(function MessageItem({
                         setMenuOpen(false);
                         onDeleteMessage(message.id);
                       }}
-                      className="flex w-full items-center gap-2.5 px-3 py-2 text-start text-xs text-red-400 transition-colors hover:bg-red-950/40"
+                      className="flex w-full items-center gap-2.5 bg-white px-3 py-2 text-start text-xs font-medium text-red-700 transition-colors hover:bg-red-50"
                     >
                       <Trash2 className="h-3.5 w-3.5 shrink-0" />
                       <span>{strings.deleteMessage}</span>

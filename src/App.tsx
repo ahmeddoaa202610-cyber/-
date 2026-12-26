@@ -103,14 +103,24 @@ function clearSavedConversations(): void {
 
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
-  // Start every fresh app launch with a clean empty chat (old messages cleared on exit/reopen),
-  // while Long-Term Memory persists independently in aan_ai_memory_v1.
   const [conversations, setConversations] = useState<Conversation[]>(() => {
-    clearSavedConversations();
-    return [];
+    const initialSettings = loadSettings();
+    if (!initialSettings.saveChatHistory) {
+      clearSavedConversations();
+      return [];
+    }
+    try {
+      const raw = localStorage.getItem(STORAGE_CONVS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as Conversation[]) : [];
+    } catch {
+      return [];
+    }
   });
   const [activeId, setActiveId] = useState<string | null>(null);
   const [memory, setMemory] = useState<UserMemory>(loadUserMemory);
+  const [isTestingVoice, setIsTestingVoice] = useState(false);
 
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<ComposerMode>('chat');
@@ -135,11 +145,15 @@ export default function App() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordingStreamRef = useRef<MediaStream | null>(null);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const audioUnlockedRef = useRef(false);
+  const speechStatusRef = useRef<SpeechStatus>('idle');
   const scrollContainerRef = useRef<HTMLElement>(null);
   const shouldAutoScrollRef = useRef(true);
   const scrollRafRef = useRef<number | null>(null);
   const prevMsgCountRef = useRef(0);
   const baseDictationRef = useRef('');
+
+  speechStatusRef.current = speechStatus;
 
   const strings = useMemo(() => getStrings(settings.language), [settings.language]);
 
@@ -175,10 +189,15 @@ export default function App() {
     saveUserMemory(memory);
   }, [memory]);
 
-  // Clear active chat transcript on full app close/exit while keeping Long-Term Memory intact
+  // Respect saveChatHistory setting: only clear on exit if disabled
   useEffect(() => {
-    const handleExit = () => {
+    if (!settings.saveChatHistory) {
       clearSavedConversations();
+    }
+    const handleExit = () => {
+      if (!settings.saveChatHistory) {
+        clearSavedConversations();
+      }
     };
     window.addEventListener('pagehide', handleExit);
     window.addEventListener('beforeunload', handleExit);
@@ -186,26 +205,26 @@ export default function App() {
       window.removeEventListener('pagehide', handleExit);
       window.removeEventListener('beforeunload', handleExit);
     };
-  }, []);
+  }, [settings.saveChatHistory]);
 
-  // Derive prompt memory context (without claiming non-existent prior chat sessions)
+  // Derive prompt memory context only when Memory feature is enabled
   const memoryContext = useMemo(
-    () => buildMemoryPromptBlock(memory, settings.language),
-    [memory, settings.language]
+    () => (settings.memoryEnabled ? buildMemoryPromptBlock(memory, settings.language) : ''),
+    [memory, settings.language, settings.memoryEnabled]
   );
 
   const welcomeSubtitle = strings.welcomeSubtitle;
 
-  // Persist current-session conversations when idle so streaming ticks never stall the main thread
+  // Persist current-session conversations when idle & saveChatHistory is enabled
   useEffect(() => {
-    if (isBusy) return;
+    if (isBusy || !settings.saveChatHistory) return;
     try {
       const sanitized = sanitizeConversationsForStorage(conversations);
       localStorage.setItem(STORAGE_CONVS_KEY, JSON.stringify(sanitized));
     } catch {
-      // Quota exceeded (e.g. many large base64 images) - keep running in memory
+      // Quota exceeded - keep running in memory
     }
-  }, [conversations, isBusy]);
+  }, [conversations, isBusy, settings.saveChatHistory]);
 
   const handleChatScroll = useCallback(() => {
     const el = scrollContainerRef.current;
@@ -284,18 +303,110 @@ export default function App() {
       audioElRef.current.preload = 'auto';
     }
     const audio = audioElRef.current;
+
+    // If a real reply was blocked earlier waiting for user gesture, resume it immediately
+    if (
+      speechStatusRef.current === 'paused' &&
+      audio.src &&
+      audio.src !== SILENT_WAV_DATA_URI
+    ) {
+      audio.muted = false;
+      audio
+        .play()
+        .then(() => {
+          audioUnlockedRef.current = true;
+          setSpeechStatus('playing');
+        })
+        .catch(() => {});
+      return audio;
+    }
+
+    // Never hijack or overwrite an actively playing real TTS audio track
+    if (
+      audioUnlockedRef.current &&
+      audio.src &&
+      audio.src !== SILENT_WAV_DATA_URI &&
+      !audio.paused &&
+      !audio.ended
+    ) {
+      return audio;
+    }
+
     try {
       audio.muted = true;
       audio.src = SILENT_WAV_DATA_URI;
       const p = audio.play();
-      if (p && typeof p.catch === 'function') {
-        p.catch(() => {});
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          audioUnlockedRef.current = true;
+          audio.pause();
+        }).catch(() => {});
       }
     } catch {
       // Ignore mobile unlock error outside gesture
     }
+
+    // Also warm Web Audio once inside user gesture
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        const buf = ctx.createBuffer(1, 1, 22050);
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.connect(ctx.destination);
+        src.start(0);
+        setTimeout(() => ctx.close().catch(() => {}), 80);
+      }
+    } catch {
+      // ignore
+    }
+
+    audioUnlockedRef.current = true;
     return audio;
   }, []);
+
+  // Permanently unlock audio on the user's very first touch / pointer / key gesture
+  useEffect(() => {
+    const onFirstTouch = () => {
+      unlockMobileAudio();
+    };
+    window.addEventListener('pointerdown', onFirstTouch, { once: true, capture: true });
+    window.addEventListener('touchstart', onFirstTouch, { once: true, capture: true });
+    window.addEventListener('keydown', onFirstTouch, { once: true, capture: true });
+    return () => {
+      window.removeEventListener('pointerdown', onFirstTouch, { capture: true });
+      window.removeEventListener('touchstart', onFirstTouch, { capture: true });
+      window.removeEventListener('keydown', onFirstTouch, { capture: true });
+    };
+  }, [unlockMobileAudio]);
+
+  const playUiChime = useCallback(() => {
+    if (!settings.soundEffectsEnabled || !audioUnlockedRef.current) return;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(660, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.08);
+      gain.gain.setValueAtTime(0.04, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.16);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.16);
+      setTimeout(() => ctx.close().catch(() => {}), 220);
+    } catch {
+      // ignore
+    }
+  }, [settings.soundEffectsEnabled]);
 
   const stopSpeech = useCallback(() => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -767,8 +878,11 @@ export default function App() {
           signal: controller.signal,
           body: JSON.stringify({
             language: settings.language,
+            personality: settings.assistantPersonality,
             customInstruction: settings.customInstruction,
-            memoryContext: buildMemoryPromptBlock(memory, settings.language),
+            memoryContext: settings.memoryEnabled
+              ? buildMemoryPromptBlock(memory, settings.language)
+              : '',
             messages: historyForServer.map((m) => ({
               role: m.role,
               type: m.type,
@@ -836,18 +950,36 @@ export default function App() {
         }
 
         if (
-          settings.autoSpeak &&
           displayedText.trim() &&
           !hadError &&
           !controller.signal.aborted
         ) {
-          speakMessage({
-            id: assistantMsgId,
-            role: 'assistant',
-            type: 'text',
-            content: displayedText,
-            createdAt: Date.now(),
-          });
+          playUiChime();
+          if (
+            settings.notificationsEnabled &&
+            typeof document !== 'undefined' &&
+            document.hidden &&
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'granted'
+          ) {
+            try {
+              new Notification(strings.brandName, {
+                body: stripMarkdownForSpeech(displayedText).slice(0, 120),
+                icon: '/icon-192.png',
+              });
+            } catch {
+              // ignore notification errors
+            }
+          }
+          if (settings.autoSpeak) {
+            speakMessage({
+              id: assistantMsgId,
+              role: 'assistant',
+              type: 'text',
+              content: displayedText,
+              createdAt: Date.now(),
+            });
+          }
         }
       } catch (err) {
         streamFinished = true;
@@ -878,10 +1010,15 @@ export default function App() {
     },
     [
       memory,
+      playUiChime,
+      settings.assistantPersonality,
       settings.autoSpeak,
       settings.customInstruction,
       settings.language,
+      settings.memoryEnabled,
+      settings.notificationsEnabled,
       speakMessage,
+      strings.brandName,
       strings.busyRetryMessage,
     ]
   );
@@ -1003,8 +1140,8 @@ export default function App() {
       setNotice(null);
 
       const convId = ensureConversation();
-      // Update durable Long-Term Memory immediately (independent of active chat transcript)
-      if (text) {
+      // Update durable Long-Term Memory only when Memory setting is enabled
+      if (text && settings.memoryEnabled) {
         setMemory((prev) => {
           const next = updateMemoryFromUserTurn(prev, text);
           saveUserMemory(next);
@@ -1061,6 +1198,7 @@ export default function App() {
       stopSpeech,
       unlockMobileAudio,
       settings.autoSpeak,
+      settings.memoryEnabled,
     ]
   );
 
@@ -1071,7 +1209,7 @@ export default function App() {
       if (!cleanUser && !cleanAssistant) return;
 
       const convId = ensureConversation();
-      if (cleanUser) {
+      if (cleanUser && settings.memoryEnabled) {
         setMemory((prev) => {
           const next = updateMemoryFromUserTurn(prev, cleanUser);
           saveUserMemory(next);
@@ -1108,7 +1246,7 @@ export default function App() {
         return next;
       });
     },
-    [ensureConversation]
+    [ensureConversation, settings.memoryEnabled]
   );
 
   const handleRetryLast = useCallback(async () => {
@@ -1275,6 +1413,46 @@ export default function App() {
     showNotice(strings.memoryCleared);
   }, [showNotice, strings.memoryCleared]);
 
+  const handleRemoveMemoryPreference = useCallback((index: number) => {
+    setMemory((prev) => {
+      const next = {
+        ...prev,
+        preferences: prev.preferences.filter((_, idx) => idx !== index),
+        updatedAt: Date.now(),
+      };
+      saveUserMemory(next);
+      return next;
+    });
+  }, []);
+
+  const handleTestVoice = useCallback(async () => {
+    unlockMobileAudio();
+    setIsTestingVoice(true);
+    try {
+      await speakMessage({
+        id: '__settings_voice_test__',
+        role: 'assistant',
+        type: 'text',
+        content: strings.testVoiceSample,
+        createdAt: Date.now(),
+      });
+    } finally {
+      setIsTestingVoice(false);
+    }
+  }, [speakMessage, strings.testVoiceSample, unlockMobileAudio]);
+
+  const handleLogout = useCallback(() => {
+    stopSpeech();
+    setVoiceCallActive(false);
+    setVoiceModeVisible(false);
+    setSettingsOpen(false);
+    setSidebarOpen(false);
+    setConversations([]);
+    setActiveId(null);
+    clearSavedConversations();
+    updateSettings({ isSignedOut: true });
+  }, [stopSpeech, updateSettings]);
+
   const isEmpty = !activeConversation || activeConversation.messages.length === 0;
   const lastAssistantId = useMemo(() => {
     if (!activeConversation) return null;
@@ -1328,8 +1506,90 @@ export default function App() {
           <div
             role="status"
             aria-label={strings.thinking}
-            className="h-7 w-7 animate-spin rounded-full border-2 border-zinc-800 border-t-purple-600"
+            className="h-7 w-7 animate-spin rounded-full border-2 border-white/25 border-t-sky-400"
           />
+        </div>
+      </div>
+    );
+  }
+
+  if (settings.isSignedOut) {
+    return (
+      <div
+        data-testid="login-screen"
+        className="flex min-h-dvh w-full items-center justify-center bg-zinc-950 px-4 py-8 text-white"
+      >
+        <div className="w-full max-w-md space-y-5 rounded-3xl border border-zinc-800 bg-[#121217] p-6 shadow-2xl">
+          <div className="flex flex-col items-center text-center space-y-3">
+            <div
+              className="flex h-24 w-24 items-center justify-center rounded-full p-1"
+              style={{
+                background:
+                  'linear-gradient(135deg, #ffffff 0%, #bae6fd 35%, #38bdf8 70%, #2563eb 100%)',
+              }}
+            >
+              <img
+                src={AHMED_AVATAR_URL}
+                alt={strings.brandName}
+                className="h-full w-full rounded-full object-cover object-[28%_18%]"
+              />
+            </div>
+            <h1 className="text-xl font-bold text-white">{strings.loginTitle}</h1>
+            <p className="text-xs leading-5 text-zinc-400">{strings.loginSubtitle}</p>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              unlockMobileAudio();
+              updateSettings({ isSignedOut: false });
+            }}
+            className="space-y-3.5"
+          >
+            <div className="space-y-1.5">
+              <label htmlFor="login-name" className="block text-xs font-medium text-zinc-300">
+                {strings.displayNameLabel}
+              </label>
+              <input
+                id="login-name"
+                type="text"
+                value={settings.displayName}
+                onChange={(e) => updateSettings({ displayName: e.target.value })}
+                className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2.5 text-sm text-white outline-none focus:border-sky-400"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="login-email" className="block text-xs font-medium text-zinc-300">
+                {strings.emailLabel}
+              </label>
+              <input
+                id="login-email"
+                type="email"
+                dir="ltr"
+                value={settings.email}
+                onChange={(e) => updateSettings({ email: e.target.value })}
+                className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2.5 text-sm text-white outline-none focus:border-sky-400"
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-zinc-200 bg-white px-4 py-2.5 text-sm font-bold text-zinc-900 shadow-sm transition-colors hover:bg-zinc-100"
+            >
+              {strings.loginButton}
+            </button>
+          </form>
+
+          <button
+            type="button"
+            onClick={() => {
+              unlockMobileAudio();
+              updateSettings({ isSignedOut: false });
+            }}
+            className="flex min-h-[42px] w-full items-center justify-center rounded-xl border border-zinc-200 bg-white px-4 py-2 text-xs font-semibold text-zinc-900 transition-colors hover:bg-zinc-100"
+          >
+            {strings.continueGuest}
+          </button>
         </div>
       </div>
     );
@@ -1365,14 +1625,14 @@ export default function App() {
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col bg-white dark:bg-black">
-        {/* Clean Header: Right (Circular Menu + Title), Left (Install PWA + New Chat + Three Dots) */}
+        {/* Clean Header: White buttons with dark icons & dark text */}
         <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-2 bg-white/95 px-3 backdrop-blur-md dark:bg-black/95 sm:px-5">
           <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
               aria-label={strings.sidebarOpen}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-zinc-200 bg-zinc-100 text-zinc-700 transition-colors hover:bg-zinc-200 dark:border-zinc-800 dark:bg-[#1C1C22] dark:text-zinc-200 dark:hover:bg-zinc-800"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100"
             >
               <Equal className="h-5 w-5" />
             </button>
@@ -1383,13 +1643,13 @@ export default function App() {
 
           <div className="flex shrink-0 items-center gap-2">
             <PWAInstallButton language={settings.language} />
-            <div className="relative flex shrink-0 items-center rounded-full border border-zinc-200 bg-zinc-100 p-0.5 dark:border-zinc-800 dark:bg-[#1C1C22]" ref={headerMenuRef}>
+            <div className="relative flex shrink-0 items-center gap-1 rounded-full border border-zinc-200 bg-white/90 p-0.5 shadow-xs" ref={headerMenuRef}>
             <button
               type="button"
               onClick={handleNewChat}
               aria-label={strings.newChat}
               title={strings.newChat}
-              className="flex h-9 w-9 items-center justify-center rounded-full text-zinc-700 transition-colors hover:bg-zinc-200/80 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-zinc-900 transition-colors hover:bg-zinc-100"
             >
               <SquarePen className="h-[18px] w-[18px]" />
             </button>
@@ -1400,14 +1660,14 @@ export default function App() {
               title={strings.moreOptions}
               aria-expanded={headerMenuOpen}
               aria-haspopup="menu"
-              className="flex h-9 w-9 items-center justify-center rounded-full text-zinc-700 transition-colors hover:bg-zinc-200/80 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-zinc-900 transition-colors hover:bg-zinc-100"
             >
               <MoreVertical className="h-[18px] w-[18px]" />
             </button>
             {headerMenuOpen && (
               <div
                 role="menu"
-                className="absolute top-12 end-0 z-30 min-w-[180px] overflow-hidden rounded-2xl border border-zinc-200 bg-white py-1.5 shadow-xl text-zinc-800 dark:border-zinc-800 dark:bg-[#1C1C20] dark:text-zinc-200"
+                className="absolute top-12 end-0 z-30 min-w-[180px] overflow-hidden rounded-2xl border border-zinc-200 bg-white py-1.5 shadow-xl text-zinc-900"
               >
                 <button
                   type="button"
@@ -1416,7 +1676,7 @@ export default function App() {
                     setHeaderMenuOpen(false);
                     updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' });
                   }}
-                  className="flex w-full items-center gap-2.5 px-3.5 py-2 text-start text-xs font-medium transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  className="flex w-full items-center gap-2.5 bg-white px-3.5 py-2 text-start text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-100"
                 >
                   {settings.theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
                   <span>{settings.theme === 'dark' ? strings.lightMode : strings.darkMode}</span>
@@ -1428,7 +1688,7 @@ export default function App() {
                     setHeaderMenuOpen(false);
                     setSettingsOpen(true);
                   }}
-                  className="flex w-full items-center gap-2.5 px-3.5 py-2 text-start text-xs font-medium transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  className="flex w-full items-center gap-2.5 bg-white px-3.5 py-2 text-start text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-100"
                 >
                   <Settings className="h-4 w-4" />
                   <span>{strings.settings}</span>
@@ -1460,13 +1720,13 @@ export default function App() {
           {/* Minimized Live Voice Call Bar (Return to Voice Mode or End Call) */}
           {voiceCallActive && !voiceModeVisible && (
             <div className="relative z-10 mx-auto mt-2 flex w-full max-w-3xl items-center justify-between gap-3 px-4">
-            <div className="flex w-full items-center justify-between gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-950/50 dark:text-emerald-200">
+            <div className="flex w-full items-center justify-between gap-2.5 rounded-xl border border-sky-400/50 bg-sky-950/60 px-3 py-2 text-xs text-white backdrop-blur-md">
               <button
                 type="button"
                 onClick={() => setVoiceModeVisible(true)}
-                className="inline-flex min-w-0 flex-1 items-center gap-2 font-medium hover:underline text-start"
+                className="inline-flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 font-semibold text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 text-start"
               >
-                <AudioLines className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <AudioLines className="h-4 w-4 shrink-0 text-sky-700" />
                 <span className="truncate">
                   {settings.language === 'ar'
                     ? 'العودة إلى المحادثة الصوتية'
@@ -1480,7 +1740,7 @@ export default function App() {
                   setVoiceModeVisible(false);
                 }}
                 aria-label={settings.language === 'ar' ? 'إنهاء المكالمة الصوتية' : 'End voice call'}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-red-500 whitespace-nowrap"
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 shadow-xs transition-colors hover:bg-red-50 whitespace-nowrap"
               >
                 <PhoneOff className="h-3.5 w-3.5" />
                 <span>{settings.language === 'ar' ? 'إنهاء المكالمة' : 'End'}</span>
@@ -1498,9 +1758,9 @@ export default function App() {
                 type="button"
                 onClick={() => setNotice(null)}
                 aria-label={strings.cancel}
-                className="shrink-0 rounded p-0.5 hover:bg-amber-200/60 dark:hover:bg-amber-900/60"
+                className="shrink-0 rounded-full border border-zinc-200 bg-white p-1 text-zinc-900 hover:bg-zinc-100"
               >
-                <X className="h-4 w-4" />
+                <X className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
@@ -1591,10 +1851,16 @@ export default function App() {
                 <div
                   role="status"
                   aria-live="polite"
-                  className="flex items-center justify-between gap-3 rounded-2xl border border-purple-500/40 bg-white/95 px-3.5 py-2 shadow-lg backdrop-blur-md dark:border-purple-500/40 dark:bg-[#17171C]/95"
+                  className="flex items-center justify-between gap-3 rounded-2xl border border-sky-400/50 bg-white/95 px-3.5 py-2 shadow-lg backdrop-blur-md dark:border-sky-500/40 dark:bg-[#17171C]/95"
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
-                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-purple-600/20 text-purple-700 dark:text-purple-300">
+                    <span
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-zinc-900 shadow-xs"
+                      style={{
+                        background:
+                          'linear-gradient(135deg, #ffffff 0%, #bae6fd 35%, #38bdf8 70%, #2563eb 100%)',
+                      }}
+                    >
                       <Volume2
                         className={`h-4 w-4 ${speechStatus === 'playing' || speechStatus === 'loading' ? 'animate-pulse' : ''}`}
                       />
@@ -1615,7 +1881,7 @@ export default function App() {
                         onClick={handleToggleActiveSpeech}
                         aria-label={speechStatus === 'playing' ? strings.pauseSpeech : strings.resumeSpeech}
                         title={speechStatus === 'playing' ? strings.pauseSpeech : strings.resumeSpeech}
-                        className="flex h-8 w-8 items-center justify-center rounded-full bg-purple-600 text-white transition-colors hover:bg-purple-500"
+                        className="flex h-8 w-8 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100"
                       >
                         {speechStatus === 'playing' ? (
                           <Pause className="h-3.5 w-3.5" />
@@ -1629,7 +1895,7 @@ export default function App() {
                       onClick={stopSpeech}
                       aria-label={strings.stopSpeech}
                       title={strings.stopSpeech}
-                      className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-200 text-zinc-800 transition-colors hover:bg-red-500 hover:text-white dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-red-600 dark:hover:text-white"
+                      className="flex h-8 w-8 items-center justify-center rounded-full border border-zinc-200 bg-white text-red-700 shadow-xs transition-colors hover:bg-red-50"
                     >
                       <Square className="h-3 w-3 fill-current" />
                     </button>
@@ -1679,7 +1945,7 @@ export default function App() {
         </div>
       </div>
 
-      {/* Settings Modal */}
+      {/* Full Chat-App Settings Page */}
       <SettingsModal
         isOpen={settingsOpen}
         onClose={() => setSettingsOpen(false)}
@@ -1690,11 +1956,15 @@ export default function App() {
         onExportChats={handleExportChats}
         onClearAllChats={handleClearAllChats}
         memory={memory}
+        onRemoveMemoryPreference={handleRemoveMemoryPreference}
         onClearMemory={handleClearMemory}
+        onTestVoice={handleTestVoice}
+        isTestingVoice={isTestingVoice}
+        onLogout={handleLogout}
         strings={strings}
       />
 
-      {/* Voice Mode using standard Gemini AI voice with first-tap audio unlock */}
+      {/* Voice Mode using standard Gemini AI voice with first-tap audio unlock & lip-sync portrait */}
       <VoiceModeOverlay
         isActive={voiceCallActive}
         isVisible={voiceModeVisible}
@@ -1710,6 +1980,8 @@ export default function App() {
         language={settings.language}
         voice={settings.geminiVoice}
         speechRate={settings.speechRate}
+        personality={settings.assistantPersonality}
+        customInstruction={settings.customInstruction}
         memoryContext={memoryContext}
         history={activeConversation?.messages ?? []}
         sharedAudioElRef={audioElRef}
