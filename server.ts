@@ -48,6 +48,22 @@ const liveAi =
 
 const app = express();
 app.use(express.json({ limit: '25mb' }));
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  } else {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
 
 // Health check (safe metadata only, never exposes secrets)
 app.get('/api/health', (_req: Request, res: Response) => {
@@ -362,12 +378,17 @@ app.post('/api/voice/turn', async (req: Request, res: Response) => {
     });
 
     try {
-      const tts = await synthesizeSpeech({
-        requestedVoice: voice,
-        text: assistantText.slice(0, 2500),
-        language: lang,
-        audioAi,
-      });
+      const tts = await Promise.race([
+        synthesizeSpeech({
+          requestedVoice: voice,
+          text: assistantText.slice(0, 2500),
+          language: lang,
+          audioAi,
+        }),
+        new Promise<never>((_resolve, reject) =>
+          setTimeout(() => reject(new Error('TTS_TIMEOUT')), 7000)
+        ),
+      ]);
 
       res.json({
         userTranscript,
@@ -433,10 +454,15 @@ app.post('/api/tts', async (req: Request, res: Response) => {
 
 // Attach HTTP server + Gemini Live API WebSocket bridge (/api/live)
 async function startServer() {
+  const server = http.createServer(app);
+
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -450,8 +476,15 @@ async function startServer() {
     }
   }
 
-  const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/api/live' });
+  const wss = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (request, socket, head) => {
+    const pathname = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`).pathname;
+    if (pathname === '/api/live') {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+    }
+  });
 
   wss.on('connection', async (clientWs, req) => {
     const sendJson = (payload: Record<string, unknown>) => {
@@ -595,9 +628,9 @@ async function startServer() {
           sessionPromise.then((session: any) => {
             if (session && !closed) {
               try {
-                session.sendClientContent({ turnComplete: true });
+                session.sendRealtimeInput({ audioStreamEnd: true });
               } catch (err) {
-                console.warn('[live] sendClientContent turnComplete failed:', err);
+                console.warn('[live] sendRealtimeInput audioStreamEnd failed:', err);
               }
             }
           });

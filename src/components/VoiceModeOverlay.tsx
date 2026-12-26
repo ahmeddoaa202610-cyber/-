@@ -13,10 +13,25 @@ import {
 } from 'lucide-react';
 import type { AppSettings, ChatMessage, Language } from '../types';
 import { getFullServerUrl, getFullWebSocketUrl } from '../utils/apiConfig';
-import { base64Int16ToFloat32, calculateRms, float32ToInt16Base64, resampleTo16k } from '../utils/audioPcm';
+import {
+  base64Int16ToFloat32,
+  calculateRms,
+  encodeFloat32ChunksAsWavBase64,
+  float32ToInt16Base64,
+  resampleTo16k,
+} from '../utils/audioPcm';
 import { stripMarkdownForSpeech } from '../utils/chatLogic';
 
 type LiveStatus = 'connecting' | 'listening' | 'thinking' | 'speaking' | 'muted';
+type TransportMode = 'live-ws' | 'http-fallback';
+
+interface WsDiagnosticInfo {
+  url: string;
+  closeCode?: number;
+  closeReason?: string;
+  errorDetail: string;
+  fallbackActive: boolean;
+}
 
 interface VoiceModeOverlayProps {
   /** Whether a live voice session is active (kept alive when minimized) */
@@ -55,18 +70,23 @@ export function VoiceModeOverlay({
   sharedAudioElRef,
 }: VoiceModeOverlayProps) {
   const [status, setStatus] = useState<LiveStatus>('connecting');
+  const [transportMode, setTransportMode] = useState<TransportMode>('live-ws');
   const [isMicMuted, setIsMicMuted] = useState(false);
   const [isSpeakerMuted, setIsSpeakerMuted] = useState(false);
   const [level, setLevel] = useState(0);
   const [userTranscript, setUserTranscript] = useState('');
   const [assistantTranscript, setAssistantTranscript] = useState('');
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
+  const [wsDiagnostic, setWsDiagnostic] = useState<WsDiagnosticInfo | null>(null);
   const [typedInput, setTypedInput] = useState('');
   const [reconnectCount, setReconnectCount] = useState(0);
 
-  // WebSocket for Gemini Live API
+  // WebSocket & Transport Mode refs
   const wsRef = useRef<WebSocket | null>(null);
   const wsReadyRef = useRef(false);
+  const transportModeRef = useRef<TransportMode>('live-ws');
+  const activeWsUrlRef = useRef<string>('');
+  const wsConnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Web Audio Contexts
   const micCtxRef = useRef<AudioContext | null>(null);
@@ -81,13 +101,16 @@ export function VoiceModeOverlay({
   const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const turnEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // 15-second watchdog timer to prevent getting stuck in "thinking"
+  // 15-second watchdog timer & HTTP fallback abort controller
   const watchdogTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const httpAbortRef = useRef<AbortController | null>(null);
+  const httpTurnBusyRef = useRef(false);
   const lastServerErrorRef = useRef<string | null>(null);
 
-  // Client-side VAD state
+  // Client-side VAD & WAV fallback buffers
   const userSpeakingRef = useRef(false);
   const lastVoiceAtRef = useRef(0);
+  const fallbackPcmChunksRef = useRef<Float32Array[]>([]);
 
   // Turn transcripts accumulation
   const currentUserTurnRef = useRef('');
@@ -144,7 +167,6 @@ export function VoiceModeOverlay({
         playbackCtxRef.current.resume().catch(() => {});
       }
 
-      // Play 1-sample silent buffer to unlock speaker routing on mobile Safari/Android
       try {
         const silentBuf = playbackCtxRef.current.createBuffer(1, 1, 22050);
         const src = playbackCtxRef.current.createBufferSource();
@@ -166,7 +188,6 @@ export function VoiceModeOverlay({
     }
   }, [sharedAudioElRef]);
 
-  // Clear watchdog timer
   const clearWatchdog = useCallback(() => {
     if (watchdogTimerRef.current) {
       clearTimeout(watchdogTimerRef.current);
@@ -174,12 +195,13 @@ export function VoiceModeOverlay({
     }
   }, []);
 
-  // Arm 15-second watchdog timer
   const armWatchdog = useCallback(
-    (reasonLabel: string) => {
+    (_reasonLabel: string) => {
       clearWatchdog();
       watchdogTimerRef.current = setTimeout(() => {
         if (statusRef.current === 'thinking' || statusRef.current === 'connecting') {
+          httpAbortRef.current?.abort();
+          httpTurnBusyRef.current = false;
           const detail =
             lastServerErrorRef.current ||
             (language === 'ar'
@@ -187,10 +209,10 @@ export function VoiceModeOverlay({
               : 'Server response timed out (15 seconds)');
           setNoticeMessage(
             language === 'ar'
-              ? `تأخر الرد لأكثر من 15 ثانية: (${detail}). يمكنك الضغط على "إعادة المحاولة" أو التحدث مجدداً.`
-              : `Response delayed over 15s: (${detail}). Tap Retry or speak again.`
+              ? `تأخر الرد لأكثر من 15 ثانية: (${detail})`
+              : `Response delayed over 15s: (${detail})`
           );
-          setStatus('listening');
+          setStatus(micMutedRef.current ? 'muted' : 'listening');
           setLevel(0);
         }
       }, 15000);
@@ -223,7 +245,14 @@ export function VoiceModeOverlay({
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
-  }, [clearWatchdog]);
+    const audio = sharedAudioElRef.current;
+    if (audio) {
+      audio.onplay = null;
+      audio.onended = null;
+      audio.onerror = null;
+      audio.pause();
+    }
+  }, [clearWatchdog, sharedAudioElRef]);
 
   const startSpeakingPulse = useCallback(() => {
     if (pulseRafRef.current !== null) {
@@ -237,7 +266,6 @@ export function VoiceModeOverlay({
     pulseRafRef.current = requestAnimationFrame(tick);
   }, []);
 
-  // Fallback turn-based speech using Web Speech API
   const speakFallbackWithBrowser = useCallback(
     (text: string): boolean => {
       if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
@@ -289,7 +317,179 @@ export function VoiceModeOverlay({
     [speechRate, startSpeakingPulse]
   );
 
-  // Play an incoming 24kHz raw PCM base64 chunk
+  // Automatic HTTP fallback using POST /api/voice/turn (generateContent + TTS on server)
+  const submitHttpVoiceTurn = useCallback(
+    async (payload: { audioBase64?: string; mimeType?: string; text?: string }) => {
+      if (httpTurnBusyRef.current) return;
+      httpTurnBusyRef.current = true;
+      setStatus('thinking');
+      armWatchdog('http-fallback turn');
+
+      const controller = new AbortController();
+      httpAbortRef.current = controller;
+
+      try {
+        const recentHistory = historyRef.current
+          .filter((m) => !m.error && m.type === 'text' && m.content.trim().length > 0)
+          .slice(-10)
+          .map((m) => ({
+            role: m.role,
+            type: m.type,
+            content: m.content,
+          }));
+
+        const res = await fetch(getFullServerUrl('/api/voice/turn'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            ...payload,
+            language,
+            voice,
+            memoryContext,
+            history: recentHistory,
+          }),
+        });
+
+        const data = (await res.json().catch(() => ({}))) as {
+          userTranscript?: string;
+          assistantText?: string;
+          audioDataUrl?: string | null;
+          silent?: boolean;
+          error?: string;
+        };
+
+        clearWatchdog();
+
+        if (data.silent) {
+          setStatus(micMutedRef.current ? 'muted' : 'listening');
+          setLevel(0);
+          return;
+        }
+
+        if (data.userTranscript) setUserTranscript(data.userTranscript);
+        if (data.assistantText) setAssistantTranscript(data.assistantText);
+        if (data.userTranscript && data.assistantText) {
+          onSyncVoiceTurnRef.current(data.userTranscript, data.assistantText);
+        }
+
+        if (!res.ok || !data.assistantText) {
+          const errMsg = data.error || `HTTP ${res.status}`;
+          lastServerErrorRef.current = errMsg;
+          setNoticeMessage(errMsg);
+          setStatus(micMutedRef.current ? 'muted' : 'listening');
+          setLevel(0);
+          return;
+        }
+
+        if (data.audioDataUrl && !speakerMutedRef.current) {
+          const audio = sharedAudioElRef.current || new Audio();
+          sharedAudioElRef.current = audio;
+          audio.muted = speakerMutedRef.current;
+          audio.playbackRate = speechRate;
+          audio.src = data.audioDataUrl;
+
+          audio.onplay = () => {
+            setStatus('speaking');
+            startSpeakingPulse();
+          };
+          audio.onended = () => {
+            if (pulseRafRef.current !== null) {
+              cancelAnimationFrame(pulseRafRef.current);
+              pulseRafRef.current = null;
+            }
+            setLevel(0);
+            setStatus(micMutedRef.current ? 'muted' : 'listening');
+          };
+          audio.onerror = () => {
+            if (!speakFallbackWithBrowser(data.assistantText || '')) {
+              setStatus(micMutedRef.current ? 'muted' : 'listening');
+              setLevel(0);
+            }
+          };
+
+          try {
+            setStatus('speaking');
+            startSpeakingPulse();
+            await audio.play();
+            return;
+          } catch {
+            if (speakFallbackWithBrowser(data.assistantText)) {
+              return;
+            }
+            setStatus(micMutedRef.current ? 'muted' : 'listening');
+            setLevel(0);
+            return;
+          }
+        }
+
+        if (speakerMutedRef.current || !speakFallbackWithBrowser(data.assistantText)) {
+          setStatus(micMutedRef.current ? 'muted' : 'listening');
+          setLevel(0);
+        }
+      } catch (err) {
+        clearWatchdog();
+        if ((err as Error).name !== 'AbortError') {
+          const msg = err instanceof Error ? err.message : String(err);
+          lastServerErrorRef.current = msg;
+          setNoticeMessage(
+            language === 'ar'
+              ? `تعذر إكمال طلب الصوت (HTTP): ${msg}`
+              : `HTTP voice request failed: ${msg}`
+          );
+        }
+        setStatus(micMutedRef.current ? 'muted' : 'listening');
+        setLevel(0);
+      } finally {
+        httpTurnBusyRef.current = false;
+        if (httpAbortRef.current === controller) {
+          httpAbortRef.current = null;
+        }
+      }
+    },
+    [
+      armWatchdog,
+      clearWatchdog,
+      language,
+      memoryContext,
+      sharedAudioElRef,
+      speakFallbackWithBrowser,
+      speechRate,
+      startSpeakingPulse,
+      voice,
+    ]
+  );
+
+  // Switch seamlessly into HTTP fallback when WebSocket fails — and immediately clear "ثواني بفكر..."
+  const activateHttpFallback = useCallback(
+    (info: { closeCode?: number; closeReason?: string; errorDetail: string }) => {
+      if (wsConnectTimerRef.current) {
+        clearTimeout(wsConnectTimerRef.current);
+        wsConnectTimerRef.current = null;
+      }
+      transportModeRef.current = 'http-fallback';
+      setTransportMode('http-fallback');
+      wsReadyRef.current = false;
+
+      const cleanDisplayUrl = activeWsUrlRef.current.split('?')[0] || activeWsUrlRef.current;
+      setWsDiagnostic({
+        url: cleanDisplayUrl,
+        closeCode: info.closeCode,
+        closeReason: info.closeReason,
+        errorDetail: info.errorDetail,
+        fallbackActive: true,
+      });
+
+      // Clear stuck "thinking" or "connecting" immediately if no HTTP turn is active
+      if (!httpTurnBusyRef.current && (statusRef.current === 'thinking' || statusRef.current === 'connecting')) {
+        clearWatchdog();
+        setStatus(micMutedRef.current ? 'muted' : 'listening');
+        setLevel(0);
+      }
+    },
+    [clearWatchdog]
+  );
+
   const playLiveAudioChunk = useCallback(
     (base64Chunk: string) => {
       clearWatchdog();
@@ -343,7 +543,6 @@ export function VoiceModeOverlay({
           startSpeakingPulse();
         }
 
-        // Reschedule turn end transition timer
         if (turnEndTimerRef.current) {
           clearTimeout(turnEndTimerRef.current);
         }
@@ -365,8 +564,14 @@ export function VoiceModeOverlay({
     [clearWatchdog, startSpeakingPulse]
   );
 
-  // Teardown all resources
   const teardown = useCallback(() => {
+    if (wsConnectTimerRef.current) {
+      clearTimeout(wsConnectTimerRef.current);
+      wsConnectTimerRef.current = null;
+    }
+    httpAbortRef.current?.abort();
+    httpAbortRef.current = null;
+    httpTurnBusyRef.current = false;
     stopAllPlayback();
 
     if (wsRef.current) {
@@ -418,6 +623,7 @@ export function VoiceModeOverlay({
 
     userSpeakingRef.current = false;
     lastVoiceAtRef.current = 0;
+    fallbackPcmChunksRef.current = [];
   }, [stopAllPlayback]);
 
   // Connect live session and microphone
@@ -428,8 +634,11 @@ export function VoiceModeOverlay({
     }
 
     let isCancelled = false;
+    transportModeRef.current = 'live-ws';
+    setTransportMode('live-ws');
     setStatus('connecting');
     setNoticeMessage(null);
+    setWsDiagnostic(null);
     setUserTranscript('');
     setAssistantTranscript('');
     currentUserTurnRef.current = '';
@@ -437,50 +646,65 @@ export function VoiceModeOverlay({
     setLevel(0);
     lastServerErrorRef.current = null;
 
-    // Check server health and API key configuration first
+    // Check server health & API key state
     fetch(getFullServerUrl('/api/health'))
       .then((res) => res.json())
       .then((health) => {
         if (isCancelled) return;
         if (!health?.ok || !health?.geminiConfigured) {
-          lastServerErrorRef.current =
+          const msg =
             language === 'ar'
-              ? 'مفتاح GEMINI_API_KEY غير مهيأ على السيرفر'
-              : 'GEMINI_API_KEY is not configured on the server';
-          setNoticeMessage(
-            language === 'ar'
-              ? 'تنبيه: مفتاح الذكاء الاصطناعي GEMINI_API_KEY غير مضبوط على السيرفر. يرجى إضافته في الإعدادات.'
-              : 'Alert: GEMINI_API_KEY is not configured on the server.'
-          );
+              ? 'مفتاح GEMINI_API_KEY غير مضبوط على السيرفر.'
+              : 'GEMINI_API_KEY is not configured on the server.';
+          lastServerErrorRef.current = msg;
+          setNoticeMessage(msg);
         }
       })
       .catch((err) => {
         if (isCancelled) return;
         const msg = err instanceof Error ? err.message : String(err);
         lastServerErrorRef.current = `Health check failed: ${msg}`;
-        console.warn('[health check] error:', msg);
       });
 
-    // Extract recent messages context safely
     const recentChatSlice = historyRef.current
       .filter((m) => !m.error && m.type === 'text' && m.content.trim().length > 0)
       .slice(-6)
       .map((m) => `${m.role === 'user' ? 'المستخدم' : 'أحمد'}: ${m.content.trim().slice(0, 150)}`)
       .join('\n');
 
-    // Build full WebSocket URL to ensure mobile standalone PWAs connect to the right host
     const wsUrl = getFullWebSocketUrl('/api/live', {
       voice,
       lang: language,
       memory: memoryContext || '',
       context: recentChatSlice,
     });
+    activeWsUrlRef.current = wsUrl;
+
+    let wsOpened = false;
+    let wsReadyReceived = false;
 
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
 
+    // 5-second connection timeout: if WebSocket does not open/ready, switch automatically to HTTP fallback
+    wsConnectTimerRef.current = setTimeout(() => {
+      if (!isCancelled && !wsReadyReceived) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+        activateHttpFallback({
+          closeCode: 1006,
+          closeReason: language === 'ar' ? 'انتهت مهلة فتح WebSocket (5 ثوانٍ)' : 'WebSocket handshake timed out (5s)',
+          errorDetail: 'WebSocket connection timeout',
+        });
+      }
+    }, 5000);
+
     ws.onopen = () => {
       if (isCancelled) return;
+      wsOpened = true;
       wsReadyRef.current = true;
     };
 
@@ -490,8 +714,16 @@ export function VoiceModeOverlay({
         const data = JSON.parse(event.data);
 
         if (data.type === 'ready') {
-          setStatus('listening');
+          wsReadyReceived = true;
+          if (wsConnectTimerRef.current) {
+            clearTimeout(wsConnectTimerRef.current);
+            wsConnectTimerRef.current = null;
+          }
+          transportModeRef.current = 'live-ws';
+          setTransportMode('live-ws');
+          setWsDiagnostic(null);
           setNoticeMessage(null);
+          setStatus(micMutedRef.current ? 'muted' : 'listening');
           clearWatchdog();
         } else if (data.type === 'input_transcript') {
           const text = data.text || '';
@@ -524,51 +756,66 @@ export function VoiceModeOverlay({
           currentAssistantTurnRef.current = '';
         } else if (data.type === 'error') {
           clearWatchdog();
-          const detail = data.errorDetail || data.message || 'Unknown server error';
+          const detail = data.errorDetail || data.message || 'Live server error';
           lastServerErrorRef.current = detail;
-          setNoticeMessage(
-            language === 'ar'
-              ? `حدث تعذر في الاتصال: (${detail}). اضغط "إعادة المحاولة" للمتابعة.`
-              : `Connection error: (${detail}). Tap Retry to reconnect.`
-          );
-          setStatus('listening');
+          activateHttpFallback({
+            errorDetail: detail,
+          });
         }
       } catch {
         // ignore parse error
       }
     };
 
-    ws.onerror = (ev) => {
+    ws.onerror = () => {
       if (isCancelled) return;
       const detail =
         lastServerErrorRef.current ||
-        (language === 'ar' ? 'تعذّر فتح اتصال البث المباشر (WebSocket)' : 'WebSocket connection error');
+        (wsOpened
+          ? language === 'ar'
+            ? 'خطأ في قناة WebSocket'
+            : 'WebSocket stream error'
+          : language === 'ar'
+            ? 'تعذّر فتح اتصال WebSocket'
+            : 'WebSocket failed to open');
       lastServerErrorRef.current = detail;
-      setNoticeMessage(
-        language === 'ar'
-          ? `تعذّر الاتصال بالبث الصوتي المباشر: (${detail}). اضغط "إعادة المحاولة" للمتابعة.`
-          : `Live voice stream connection error: (${detail}). Tap Retry to reconnect.`
-      );
+      activateHttpFallback({
+        closeCode: wsOpened ? undefined : 1006,
+        closeReason: detail,
+        errorDetail: detail,
+      });
     };
 
     ws.onclose = (ev) => {
       if (isCancelled) return;
       wsReadyRef.current = false;
-      if (ev.code !== 1000 && ev.code !== 1001 && statusRef.current !== 'connecting') {
-        const detail = ev.reason ? `رمز ${ev.code}: ${ev.reason}` : `رمز إغلاق ${ev.code}`;
-        lastServerErrorRef.current = detail;
+      if (ev.code !== 1000 && ev.code !== 1001) {
+        const reason =
+          ev.reason ||
+          (ev.code === 1006
+            ? language === 'ar'
+              ? 'أُغلق الاتصال بدون فتح أو رفض الترقية (1006)'
+              : 'Closed abnormally without handshake (1006)'
+            : language === 'ar'
+              ? 'إغلاق غير متوقع'
+              : 'Unexpected close');
+        activateHttpFallback({
+          closeCode: ev.code,
+          closeReason: reason,
+          errorDetail: `${reason} (code ${ev.code})`,
+        });
       }
     };
 
-    // Initialize Microphone with continuous streaming and client VAD
+    // Initialize Microphone with continuous streaming + WAV buffer fallback
     async function initMicrophone() {
       if (!navigator.mediaDevices?.getUserMedia) {
         setIsMicMuted(true);
         setStatus('muted');
         setNoticeMessage(
           language === 'ar'
-            ? 'الميكروفون غير مدعوم في هذا المتصفح. يمكنك الكتابة في الخانة بالأسفل.'
-            : 'Microphone is not supported in this browser. You can type below.'
+            ? 'الميكروفون غير مدعوم هنا. يمكنك الكتابة في الخانة بالأسفل.'
+            : 'Microphone not supported here. You can type below.'
         );
         return;
       }
@@ -600,12 +847,10 @@ export function VoiceModeOverlay({
         }
 
         const sourceNode = micCtx.createMediaStreamSource(stream);
-
-        // ScriptProcessor with 2048 buffer (~42ms at 48kHz, ~130ms at 16kHz)
         const processor = micCtx.createScriptProcessor(2048, 1, 1);
         scriptProcessorRef.current = processor;
 
-        // Silent sink to ensure mobile PWA doesn't throttle or pause the audio clock
+        // Zero-gain destination prevents mobile OS battery throttling of audio graph
         const silentGain = micCtx.createGain();
         silentGain.gain.value = 0;
         silentGainRef.current = silentGain;
@@ -622,54 +867,67 @@ export function VoiceModeOverlay({
           const now = performance.now();
           const SPEECH_RMS_THRESHOLD = 0.022;
 
-          // Update orb level if user is speaking
           if (statusRef.current === 'listening' && !micMutedRef.current) {
             setLevel(Math.min(1, rms * 5.5));
           }
 
-          // If mic is muted or assistant is actively speaking, don't stream
-          if (micMutedRef.current || statusRef.current === 'speaking') {
+          if (
+            micMutedRef.current ||
+            statusRef.current === 'speaking' ||
+            statusRef.current === 'thinking' ||
+            httpTurnBusyRef.current
+          ) {
             userSpeakingRef.current = false;
+            fallbackPcmChunksRef.current = [];
             return;
           }
 
-          // If in "thinking" status, DO NOT keep streaming ambient room noise!
-          // Streaming noise during "thinking" causes Gemini VAD to delay response!
-          if (statusRef.current === 'thinking') {
-            userSpeakingRef.current = false;
-            return;
-          }
+          const isWsOpen =
+            transportModeRef.current === 'live-ws' &&
+            wsRef.current &&
+            wsRef.current.readyState === WebSocket.OPEN;
 
-          // Client-side Voice Activity Detection (VAD)
           if (rms > SPEECH_RMS_THRESHOLD) {
             userSpeakingRef.current = true;
             lastVoiceAtRef.current = now;
-
-            // Stream audio chunk
             const resampled16k = resampleTo16k(inputData, micCtx.sampleRate);
-            const base64Pcm = float32ToInt16Base64(resampled16k);
 
-            if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && base64Pcm) {
-              wsRef.current.send(JSON.stringify({ audio: base64Pcm }));
-            }
-          } else if (userSpeakingRef.current) {
-            // User was speaking, now paused/silent
-            // Buffer trailing silence for 400ms to avoid clipping word endings
-            if (now - lastVoiceAtRef.current < 450) {
-              const resampled16k = resampleTo16k(inputData, micCtx.sampleRate);
+            if (isWsOpen && wsRef.current) {
               const base64Pcm = float32ToInt16Base64(resampled16k);
-
-              if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && base64Pcm) {
+              if (base64Pcm) {
                 wsRef.current.send(JSON.stringify({ audio: base64Pcm }));
               }
             } else {
-              // Silence exceeded 450ms: mark turn end, stop streaming, and signal server!
+              // Buffer resampled 16kHz audio for instant HTTP WAV submission
+              fallbackPcmChunksRef.current.push(new Float32Array(resampled16k));
+            }
+          } else if (userSpeakingRef.current) {
+            if (now - lastVoiceAtRef.current < 450) {
+              const resampled16k = resampleTo16k(inputData, micCtx.sampleRate);
+              if (isWsOpen && wsRef.current) {
+                const base64Pcm = float32ToInt16Base64(resampled16k);
+                if (base64Pcm) {
+                  wsRef.current.send(JSON.stringify({ audio: base64Pcm }));
+                }
+              } else {
+                fallbackPcmChunksRef.current.push(new Float32Array(resampled16k));
+              }
+            } else {
               userSpeakingRef.current = false;
-              setStatus('thinking');
-              armWatchdog('vad turn_end');
-
-              if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+              if (isWsOpen && wsRef.current) {
+                setStatus('thinking');
+                armWatchdog('vad turn_end');
                 wsRef.current.send(JSON.stringify({ type: 'turn_end' }));
+              } else {
+                // HTTP fallback turn! Never get stuck on "thinking" without sending
+                const chunks = fallbackPcmChunksRef.current;
+                fallbackPcmChunksRef.current = [];
+                if (chunks.length >= 2) {
+                  const wavBase64 = encodeFloat32ChunksAsWavBase64(chunks, 16000);
+                  if (wavBase64) {
+                    submitHttpVoiceTurn({ audioBase64: wavBase64, mimeType: 'audio/wav' });
+                  }
+                }
               }
             }
           }
@@ -679,12 +937,10 @@ export function VoiceModeOverlay({
         if (isCancelled) return;
         setIsMicMuted(true);
         setStatus('muted');
-        const msg = err instanceof Error ? err.message : String(err);
-        lastServerErrorRef.current = `Mic permission error: ${msg}`;
         setNoticeMessage(
           language === 'ar'
-            ? 'يرجى السماح بصلاحية الميكروفون من إعدادات الهاتف لاستخدام المحادثة الصوتية، أو الكتابة بالأسفل.'
-            : 'Please grant microphone permission in device settings or type below.'
+            ? 'يرجى السماح بصلاحية الميكروفون من إعدادات الهاتف، أو الكتابة بالأسفل.'
+            : 'Please grant microphone permission in settings, or type below.'
         );
       }
     }
@@ -696,6 +952,7 @@ export function VoiceModeOverlay({
       teardown();
     };
   }, [
+    activateHttpFallback,
     armWatchdog,
     clearWatchdog,
     isActive,
@@ -704,6 +961,7 @@ export function VoiceModeOverlay({
     playLiveAudioChunk,
     reconnectCount,
     stopAllPlayback,
+    submitHttpVoiceTurn,
     teardown,
     voice,
   ]);
@@ -720,72 +978,19 @@ export function VoiceModeOverlay({
     currentAssistantTurnRef.current = '';
     setAssistantTranscript('');
     setTypedInput('');
-    setStatus('thinking');
     stopAllPlayback();
-    armWatchdog('handleTypedSubmit');
 
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+    if (
+      transportModeRef.current === 'live-ws' &&
+      wsRef.current &&
+      wsRef.current.readyState === WebSocket.OPEN
+    ) {
+      setStatus('thinking');
+      armWatchdog('handleTypedSubmit');
       wsRef.current.send(JSON.stringify({ type: 'text', text }));
     } else {
-      // Fallback: fetch turn-based endpoint with full server URL
-      fetch(getFullServerUrl('/api/voice/turn'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text,
-          language,
-          voice,
-          memoryContext,
-          history: historyRef.current.slice(-10),
-        }),
-      })
-        .then((res) => res.json())
-        .then((data) => {
-          clearWatchdog();
-          if (data.assistantText) {
-            setAssistantTranscript(data.assistantText);
-            onSyncVoiceTurnRef.current(text, data.assistantText);
-            if (data.audioDataUrl && sharedAudioElRef.current) {
-              const audio = sharedAudioElRef.current;
-              audio.src = data.audioDataUrl;
-              audio.playbackRate = speechRate;
-              audio.muted = speakerMutedRef.current;
-              audio.onplay = () => {
-                setStatus('speaking');
-                startSpeakingPulse();
-              };
-              audio.onended = () => {
-                setStatus(micMutedRef.current ? 'muted' : 'listening');
-                setLevel(0);
-              };
-              audio.onerror = () => {
-                speakFallbackWithBrowser(data.assistantText);
-              };
-              audio.play().catch(() => {
-                speakFallbackWithBrowser(data.assistantText);
-              });
-            } else {
-              speakFallbackWithBrowser(data.assistantText);
-            }
-          } else {
-            setNoticeMessage(
-              language === 'ar'
-                ? 'في ضغط دلوقتي، جرّب تاني بعد شوية'
-                : 'Things are busy right now, please try again in a moment.'
-            );
-            setStatus('listening');
-          }
-        })
-        .catch((err) => {
-          clearWatchdog();
-          const msg = err instanceof Error ? err.message : String(err);
-          setNoticeMessage(
-            language === 'ar'
-              ? `تعذر استلام الرد: (${msg}). اضغط "إعادة المحاولة".`
-              : `Failed to receive response: (${msg}). Tap Retry.`
-          );
-          setStatus('listening');
-        });
+      // Automatic HTTP fallback (generateContent + TTS)
+      submitHttpVoiceTurn({ text });
     }
   };
 
@@ -793,6 +998,7 @@ export function VoiceModeOverlay({
     stopAllPlayback();
     unlockAudioContexts();
     setNoticeMessage(null);
+    setWsDiagnostic(null);
     lastServerErrorRef.current = null;
     setUserTranscript('');
     setAssistantTranscript('');
@@ -823,14 +1029,20 @@ export function VoiceModeOverlay({
     language === 'ar'
       ? {
           connecting: 'جاري التجهيز...',
-          listening: 'أنا معاك، اتكلم براحتك',
+          listening:
+            transportMode === 'http-fallback'
+              ? 'أنا معاك (الوضع المباشر البديل)، اتكلم براحتك'
+              : 'أنا معاك، اتكلم براحتك',
           thinking: 'ثواني بفكر...',
           speaking: 'أحمد أبو النيل بيتكلم',
           muted: 'الميكروفون مكتوم — تقدر تكتب هنا برضه',
         }
       : {
           connecting: 'Preparing...',
-          listening: 'Listening...',
+          listening:
+            transportMode === 'http-fallback'
+              ? 'Listening (HTTP fallback mode)...'
+              : 'Listening...',
           thinking: 'Thinking...',
           speaking: 'Speaking...',
           muted: 'Microphone muted — you can type below',
@@ -849,10 +1061,9 @@ export function VoiceModeOverlay({
       aria-modal="true"
       aria-label={language === 'ar' ? 'المحادثة الصوتية المباشرة' : 'Live Voice Conversation'}
     >
-      {/* Top Minimal Control Bar (NO voice dropdown, pure clean layout) */}
+      {/* Top Minimal Control Bar */}
       <div className="flex w-full items-center justify-between gap-3 px-4 pt-1 sm:px-6">
         <div className="flex items-center gap-2">
-          {/* Back to text chat (preserves same conversation & active voice call) */}
           <button
             type="button"
             onClick={onBackToChat}
@@ -863,7 +1074,6 @@ export function VoiceModeOverlay({
             <MessageSquareText className="h-[18px] w-[18px]" />
           </button>
 
-          {/* Assistant Speaker Volume Mute / Unmute */}
           <button
             type="button"
             onClick={() => setIsSpeakerMuted((prev) => !prev)}
@@ -915,7 +1125,7 @@ export function VoiceModeOverlay({
             </button>
           )}
 
-          {noticeMessage && (
+          {(noticeMessage || wsDiagnostic) && (
             <button
               type="button"
               onClick={handleManualRetry}
@@ -931,7 +1141,7 @@ export function VoiceModeOverlay({
 
       {/* Center Luminous Pink / Purple / White Reactive Orb */}
       <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
-        <div className="relative flex h-[280px] w-[280px] items-center justify-center sm:h-[320px] sm:w-[320px]">
+        <div className="relative flex h-[260px] w-[260px] items-center justify-center sm:h-[300px] sm:w-[300px]">
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 rounded-full transition-all duration-150 ease-out"
@@ -964,7 +1174,7 @@ export function VoiceModeOverlay({
                   : 'Tap to interrupt'
                 : statusText[status]
             }
-            className="relative h-[200px] w-[200px] rounded-full transition-transform duration-150 ease-out focus:outline-none sm:h-[232px] sm:w-[232px]"
+            className="relative h-[190px] w-[190px] rounded-full transition-transform duration-150 ease-out focus:outline-none sm:h-[220px] sm:w-[220px]"
             style={{
               transform: `scale(${orbScale})`,
               background:
@@ -985,24 +1195,36 @@ export function VoiceModeOverlay({
           </button>
         </div>
 
-        <p className="mt-6 text-sm font-medium text-zinc-300">{statusText[status]}</p>
+        <p className="mt-5 text-sm font-medium text-zinc-300">{statusText[status]}</p>
 
-        {noticeMessage && (
-          <div className="mt-3 max-w-md rounded-2xl bg-zinc-900/90 border border-zinc-800 px-4 py-2.5 text-center shadow-lg">
-            <p className="text-xs leading-5 text-amber-200/90">{noticeMessage}</p>
-            <button
-              type="button"
-              onClick={handleManualRetry}
-              className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-purple-600 px-3.5 py-1 text-xs font-medium text-white transition hover:bg-purple-500"
-            >
-              <RotateCcw className="h-3 w-3" />
-              <span>{language === 'ar' ? 'إعادة المحاولة الآن' : 'Retry now'}</span>
-            </button>
+        {/* WebSocket diagnostics printed clearly on screen when WebSocket fails */}
+        {wsDiagnostic && (
+          <div
+            data-testid="ws-diagnostic-box"
+            dir="ltr"
+            className="mt-3 max-w-md rounded-xl bg-zinc-900/90 border border-zinc-800 px-3.5 py-2 text-left text-[11px] leading-4 text-zinc-300 shadow"
+          >
+            <p className="font-semibold text-amber-300" dir={language === 'ar' ? 'rtl' : 'ltr'}>
+              {language === 'ar'
+                ? 'تعذّر فتح WebSocket — تم التحويل تلقائياً لطلب HTTP العادي:'
+                : 'WebSocket failed — switched automatically to HTTP fallback:'}
+            </p>
+            <p className="mt-1 break-all text-zinc-400">WS URL: {wsDiagnostic.url}</p>
+            <p className="text-zinc-400">
+              Code: {wsDiagnostic.closeCode ?? 'none'} | Reason:{' '}
+              {wsDiagnostic.closeReason || wsDiagnostic.errorDetail}
+            </p>
           </div>
         )}
 
-        {(userTranscript || assistantTranscript) && !noticeMessage && (
-          <div className="mt-4 max-w-md space-y-1.5 px-2 text-center text-xs leading-5 text-zinc-400">
+        {noticeMessage && (
+          <div className="mt-3 max-w-md rounded-2xl bg-zinc-900/90 border border-zinc-800 px-4 py-2 text-center shadow-lg">
+            <p className="text-xs leading-5 text-amber-200/90">{noticeMessage}</p>
+          </div>
+        )}
+
+        {(userTranscript || assistantTranscript) && (
+          <div className="mt-3 max-w-md space-y-1 px-2 text-center text-xs leading-5 text-zinc-400">
             {userTranscript && <p className="truncate text-zinc-300">{userTranscript}</p>}
             {assistantTranscript && (
               <p className="line-clamp-2 text-pink-200/90">{assistantTranscript.slice(-180)}</p>

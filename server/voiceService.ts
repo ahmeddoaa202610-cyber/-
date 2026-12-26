@@ -67,7 +67,9 @@ export async function synthesizeSpeech(params: {
         throw new Error('EMPTY_TTS_AUDIO');
       } catch (err) {
         lastError = err;
-        if (isRetryableBusyError(err) && attempt < 2) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const isDailyQuota = /rate limit exceeded|requests per day/i.test(msg);
+        if (!isDailyQuota && isRetryableBusyError(err) && attempt < 2) {
           await delay(attempt * 400);
           continue;
         }

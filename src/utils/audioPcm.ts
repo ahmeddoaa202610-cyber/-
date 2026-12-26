@@ -64,6 +64,61 @@ export function resampleTo16k(samples: Float32Array, inputSampleRate: number): F
   return result;
 }
 
+export function encodeFloat32ChunksAsWavBase64(
+  chunks: Float32Array[],
+  sampleRate = 16000
+): string {
+  let totalSamples = 0;
+  for (const chunk of chunks) {
+    totalSamples += chunk.length;
+  }
+  if (totalSamples === 0) return '';
+
+  const dataByteLength = totalSamples * 2;
+  const wavBytes = new Uint8Array(44 + dataByteLength);
+  const view = new DataView(wavBytes.buffer);
+
+  const writeAscii = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i += 1) {
+      wavBytes[offset + i] = str.charCodeAt(i);
+    }
+  };
+
+  writeAscii(0, 'RIFF');
+  view.setUint32(4, 36 + dataByteLength, true);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // AudioFormat = 1 (PCM)
+  view.setUint16(22, 1, true); // NumChannels = 1 (Mono)
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // ByteRate
+  view.setUint16(32, 2, true); // BlockAlign
+  view.setUint16(34, 16, true); // BitsPerSample
+  writeAscii(36, 'data');
+  view.setUint32(40, dataByteLength, true);
+
+  let offset = 44;
+  for (const chunk of chunks) {
+    for (let i = 0; i < chunk.length; i += 1) {
+      const clamped = Math.max(-1, Math.min(1, chunk[i]));
+      const int16 = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
+      view.setInt16(offset, int16, true);
+      offset += 2;
+    }
+  }
+
+  let binary = '';
+  const sliceSize = 0x8000;
+  for (let i = 0; i < wavBytes.length; i += sliceSize) {
+    binary += String.fromCharCode(...wavBytes.subarray(i, i + sliceSize));
+  }
+  if (typeof btoa === 'function') {
+    return btoa(binary);
+  }
+  return Buffer.from(wavBytes).toString('base64');
+}
+
 export function calculateRms(samples: Float32Array): number {
   if (samples.length === 0) return 0;
   let sumSq = 0;

@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { base64Int16ToFloat32, calculateRms, float32ToInt16Base64, resampleTo16k } from './audioPcm';
+import {
+  base64Int16ToFloat32,
+  calculateRms,
+  encodeFloat32ChunksAsWavBase64,
+  float32ToInt16Base64,
+  resampleTo16k,
+} from './audioPcm';
 
 test('PCM roundtrip encodes and decodes Float32 audio within Int16 precision', () => {
   const input = new Float32Array([0, 0.5, -0.5, 1, -1, 0.25, -0.25]);
@@ -35,4 +41,16 @@ test('resampleTo16k downsamples 48kHz audio to 16kHz accurately', () => {
   const output16k = resampleTo16k(input48k, 48000);
   assert.equal(output16k.length, 16);
   assert.ok(Math.abs(output16k[0] - input48k[0]) < 0.01);
+});
+
+test('encodeFloat32ChunksAsWavBase64 generates valid 16kHz mono RIFF/WAVE header and payload', () => {
+  assert.equal(encodeFloat32ChunksAsWavBase64([], 16000), '');
+  const chunk1 = new Float32Array([0, 0.5]);
+  const chunk2 = new Float32Array([-0.5, 0.25]);
+  const b64 = encodeFloat32ChunksAsWavBase64([chunk1, chunk2], 16000);
+  const bytes = Buffer.from(b64, 'base64');
+  assert.equal(bytes.subarray(0, 4).toString('ascii'), 'RIFF');
+  assert.equal(bytes.subarray(8, 12).toString('ascii'), 'WAVE');
+  assert.equal(bytes.subarray(36, 40).toString('ascii'), 'data');
+  assert.equal(bytes.length, 44 + 4 * 2);
 });
