@@ -45,6 +45,11 @@ import {
 import { SILENT_WAV_DATA_URI, migrateVoiceSettings } from './utils/voiceProfile';
 import { getFullServerUrl } from './utils/apiConfig';
 import { getOrCreateClientId, resizeImageDataUrlForFlux } from './utils/imageResize';
+import {
+  attachmentToSourceMessage,
+  detectChatImageIntent,
+  findLatestImageInMessages,
+} from './utils/imageIntent';
 import { AHMED_AVATAR_URL, BrandLogo, preloadCoreBrandAssets } from './components/BrandLogo';
 import { Composer } from './components/Composer';
 import { MessageItem, type SpeechStatus } from './components/MessageItem';
@@ -1173,14 +1178,34 @@ export default function App() {
       const existingMessages = conversations.find((c) => c.id === convId)?.messages ?? [];
       const updatedHistory = [...existingMessages, userMsg];
 
+      const imageIntent = detectChatImageIntent({
+        text,
+        mode,
+        attachments,
+        editingImage,
+        historyMessages: existingMessages,
+      });
+      const currentAttachedImage = attachments.find(
+        (a) => a.kind === 'image' && (a.previewUrl || a.data)
+      );
+
       setConversations((prev) => addMessageToConversation(prev, convId, userMsg, true));
       if (overridePrompt === undefined) setInput('');
       setAttachments([]);
 
-      if (mode === 'image') {
-        const source = editingImage;
+      if (imageIntent.action === 'edit') {
+        const source =
+          editingImage ||
+          (currentAttachedImage ? attachmentToSourceMessage(currentAttachedImage) : null) ||
+          findLatestImageInMessages(existingMessages);
         setEditingImage(null);
         await runImageGeneration(convId, text, aspectRatio, source);
+        return;
+      }
+
+      if (imageIntent.action === 'generate') {
+        setEditingImage(null);
+        await runImageGeneration(convId, text, aspectRatio, null);
         return;
       }
 
