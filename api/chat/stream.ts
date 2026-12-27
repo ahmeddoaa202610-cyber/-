@@ -14,7 +14,7 @@ export default async function handler(req: any, res: any) {
     return;
   }
 
-  const { messages, language = 'ar', customInstruction = '', memoryContext = '' } = req.body ?? {};
+  const { messages, language = 'ar', customInstruction = '', memoryContext = '', deepThink = false } = req.body ?? {};
   const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
 
   if (!Array.isArray(messages) || messages.length === 0) {
@@ -79,6 +79,7 @@ export default async function handler(req: any, res: any) {
       contents,
       systemInstruction: combinedInstruction,
       isClosed: () => clientClosed,
+      deepThink: Boolean(deepThink),
       onDelta: (chunkText) => {
         sendEvent('delta', { text: chunkText });
       },

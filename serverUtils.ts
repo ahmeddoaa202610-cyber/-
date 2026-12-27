@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { GoogleGenAI, type Part } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, type GenerateContentConfig, type Part } from '@google/genai';
 
 export function getAiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -95,6 +95,27 @@ export const FREE_CHAT_MODELS = [
   'gemini-4-hydrogen',
 ] as const;
 
+export const DEEP_THINK_CHAT_MODELS = [
+  'gemini-helium',
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+] as const;
+
+export function buildChatGenerateConfig(
+  systemInstruction: string,
+  deepThink = false
+): GenerateContentConfig {
+  if (!deepThink) {
+    return { systemInstruction };
+  }
+  return {
+    systemInstruction,
+    thinkingConfig: {
+      thinkingLevel: ThinkingLevel.HIGH,
+    },
+  };
+}
+
 export function buildInputSteps(messages: IncomingHistoryMessage[]) {
   const steps: Array<Record<string, unknown>> = [];
 
@@ -175,9 +196,10 @@ export function buildGenerateContentHistory(messages: IncomingHistoryMessage[]):
                 data: att.data,
               },
             });
-          } else if (att.kind === 'text' && att.textContent) {
+          } else if (att.kind === 'text' && typeof att.textContent === 'string') {
+            const safeBody = att.textContent.trim().length > 0 ? att.textContent.slice(0, 60000) : '(ملف نصي فارغ)';
             parts.push({
-              text: `[ملف مرفق: ${att.name}]\n\`\`\`\n${att.textContent.slice(0, 60000)}\n\`\`\``,
+              text: `[ملف مرفق: ${att.name}]\n\`\`\`\n${safeBody}\n\`\`\``,
             });
           }
         }
@@ -232,7 +254,7 @@ export interface StreamModelsLike {
   generateContentStream: (params: {
     model: string;
     contents: GenerateContentTurn[];
-    config?: { systemInstruction?: string };
+    config?: GenerateContentConfig;
   }) => Promise<AsyncIterable<{ text?: string }>>;
 }
 
@@ -243,8 +265,9 @@ export async function streamWithRetryAndFallback({
   isClosed,
   onDelta,
   delayFn = defaultDelay,
-  modelList = FREE_CHAT_MODELS,
+  modelList,
   primaryRetries = 2,
+  deepThink = false,
 }: {
   modelsApi: StreamModelsLike;
   contents: GenerateContentTurn[];
@@ -254,11 +277,14 @@ export async function streamWithRetryAndFallback({
   delayFn?: (ms: number) => Promise<void>;
   modelList?: readonly string[];
   primaryRetries?: number;
+  deepThink?: boolean;
 }): Promise<{ modelUsed: string }> {
   let lastError: unknown = null;
+  const resolvedModels = modelList ?? (deepThink ? DEEP_THINK_CHAT_MODELS : FREE_CHAT_MODELS);
+  const config = buildChatGenerateConfig(systemInstruction, deepThink);
 
-  for (let modelIdx = 0; modelIdx < modelList.length; modelIdx += 1) {
-    const model = modelList[modelIdx];
+  for (let modelIdx = 0; modelIdx < resolvedModels.length; modelIdx += 1) {
+    const model = resolvedModels[modelIdx];
     const maxAttempts = modelIdx === 0 ? 1 + primaryRetries : 2;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -269,7 +295,7 @@ export async function streamWithRetryAndFallback({
         const responseStream = await modelsApi.generateContentStream({
           model,
           contents,
-          config: { systemInstruction },
+          config,
         });
 
         for await (const chunk of responseStream) {
@@ -305,8 +331,9 @@ export async function generateTextWithRetryAndFallback({
   contents,
   systemInstruction,
   delayFn = defaultDelay,
-  modelList = FREE_CHAT_MODELS,
+  modelList,
   primaryRetries = 2,
+  deepThink = false,
 }: {
   ai: GoogleGenAI;
   contents: GenerateContentTurn[];
@@ -314,11 +341,14 @@ export async function generateTextWithRetryAndFallback({
   delayFn?: (ms: number) => Promise<void>;
   modelList?: readonly string[];
   primaryRetries?: number;
+  deepThink?: boolean;
 }): Promise<{ text: string; modelUsed: string }> {
   let lastError: unknown = null;
+  const resolvedModels = modelList ?? (deepThink ? DEEP_THINK_CHAT_MODELS : FREE_CHAT_MODELS);
+  const config = buildChatGenerateConfig(systemInstruction, deepThink);
 
-  for (let modelIdx = 0; modelIdx < modelList.length; modelIdx += 1) {
-    const model = modelList[modelIdx];
+  for (let modelIdx = 0; modelIdx < resolvedModels.length; modelIdx += 1) {
+    const model = resolvedModels[modelIdx];
     const maxAttempts = modelIdx === 0 ? 1 + primaryRetries : 2;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -326,7 +356,7 @@ export async function generateTextWithRetryAndFallback({
         const res = await ai.models.generateContent({
           model,
           contents,
-          config: { systemInstruction },
+          config,
         });
         const text = (res.text || '').trim();
         if (text) {

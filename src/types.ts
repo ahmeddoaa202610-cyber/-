@@ -37,6 +37,7 @@ export interface ChatMessage {
   imagePrompt?: string;
   aspectRatio?: ImageAspectRatio;
   error?: boolean;
+  errorDetail?: string;
   isStreaming?: boolean;
   feedback?: 'like' | 'dislike' | null;
 }

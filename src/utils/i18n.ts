@@ -45,10 +45,21 @@ export interface UiStrings {
   voiceChatMode: string;
   voiceChatActive: string;
   attachFile: string;
+  cameraOption: string;
+  photosOption: string;
+  filesOption: string;
+  filesSubtitle: string;
+  deepThinkOption: string;
+  deepThinkOn: string;
+  deepThinkOff: string;
   generateImage: string;
   generatingImage: string;
+  editingImageProgress: string;
   downloadImage: string;
+  shareImage: string;
+  imageShared: string;
   editImage: string;
+  editAgain: string;
   regenerateImage: string;
   aspectRatio: string;
   thinking: string;
@@ -169,7 +180,7 @@ const AR: UiStrings = {
   chatPlaceholder: 'اكتب رسالتك هنا...',
   imagePlaceholder: 'صِف الصورة التي تريد إنشاءها (مثال: مدينة مستقبلية في الليل)...',
   chatMode: 'محادثة',
-  imageMode: 'إنشاء صورة',
+  imageMode: 'أنشئ صورة',
   send: 'إرسال',
   stopGenerating: 'إيقاف التوليد',
   retry: 'إعادة المحاولة',
@@ -196,10 +207,21 @@ const AR: UiStrings = {
   voiceChatMode: 'محادثة صوتية',
   voiceChatActive: 'القراءة التلقائية مفعّلة',
   attachFile: 'إرفاق صورة أو ملف',
-  generateImage: 'إنشاء صورة',
-  generatingImage: 'جاري إنشاء الصورة بالذكاء الاصطناعي...',
-  downloadImage: 'حفظ الصورة',
-  editImage: 'طلب تعديل',
+  cameraOption: 'الكاميرا',
+  photosOption: 'الصور',
+  filesOption: 'الملفات',
+  filesSubtitle: 'PDF و TXT',
+  deepThinkOption: 'فكّر بعمق',
+  deepThinkOn: 'مفعّل',
+  deepThinkOff: 'متوقف',
+  generateImage: 'أنشئ صورة',
+  generatingImage: 'جاري إنشاء الصورة...',
+  editingImageProgress: 'جاري تعديل الصورة...',
+  downloadImage: 'تحميل',
+  shareImage: 'مشاركة',
+  imageShared: 'تمت المشاركة',
+  editImage: 'عدّل صورة',
+  editAgain: 'عدّل تاني',
   regenerateImage: 'نسخة جديدة',
   aspectRatio: 'الأبعاد',
   thinking: 'جاري التفكير...',
@@ -358,10 +380,21 @@ const EN: UiStrings = {
   voiceChatMode: 'Voice Mode',
   voiceChatActive: 'Auto-read enabled',
   attachFile: 'Attach image or file',
-  generateImage: 'Generate Image',
-  generatingImage: 'Generating image with AI...',
-  downloadImage: 'Save Image',
+  cameraOption: 'Camera',
+  photosOption: 'Photos',
+  filesOption: 'Files',
+  filesSubtitle: 'PDF & TXT',
+  deepThinkOption: 'Think Deeply',
+  deepThinkOn: 'On',
+  deepThinkOff: 'Off',
+  generateImage: 'Create Image',
+  generatingImage: 'Generating image...',
+  editingImageProgress: 'Editing image...',
+  downloadImage: 'Download',
+  shareImage: 'Share',
+  imageShared: 'Shared',
   editImage: 'Edit Image',
+  editAgain: 'Edit Again',
   regenerateImage: 'New Variation',
   aspectRatio: 'Aspect Ratio',
   thinking: 'Thinking...',

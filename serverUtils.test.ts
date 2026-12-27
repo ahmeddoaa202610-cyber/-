@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { ThinkingLevel } from '@google/genai';
 import {
+  buildChatGenerateConfig,
   buildGenerateContentHistory,
   formatGeminiError,
   isRetryableBusyError,
@@ -15,15 +17,18 @@ test('isRetryableBusyError recognizes 503 and 429 overload errors', () => {
   assert.equal(isRetryableBusyError(new Error('Invalid argument')), false);
 });
 
-test('buildGenerateContentHistory builds multi-turn user/model contents including attachments', () => {
+test('buildGenerateContentHistory builds multi-turn user/model contents including image, PDF, and TXT attachments', () => {
   const contents = buildGenerateContentHistory([
     { role: 'user', content: 'أهلاً' },
     { role: 'assistant', content: 'أهلاً بيك!' },
     {
       role: 'user',
-      content: 'شوف الملف ده',
+      content: 'شوف الملفات دي',
       attachments: [
-        { name: 'notes.txt', mimeType: 'text/plain', size: 12, data: '', kind: 'text', textContent: 'hello' } as never,
+        { name: 'notes.txt', mimeType: 'text/plain', data: '', kind: 'text', textContent: 'hello' },
+        { name: 'empty.txt', mimeType: 'text/plain', data: '', kind: 'text', textContent: '' },
+        { name: 'doc.pdf', mimeType: 'application/pdf', data: 'JVBERi0=', kind: 'document' },
+        { name: 'cam.jpg', mimeType: 'image/jpeg', data: '/9j/4AAQ', kind: 'image' },
       ],
     },
   ]);
@@ -32,7 +37,58 @@ test('buildGenerateContentHistory builds multi-turn user/model contents includin
   assert.equal(contents[0].role, 'user');
   assert.equal(contents[1].role, 'model');
   assert.equal(contents[2].role, 'user');
-  assert.equal(contents[2].parts.length, 2);
+  assert.equal(contents[2].parts.length, 5);
+  assert.deepEqual(contents[2].parts[2], {
+    inlineData: { mimeType: 'application/pdf', data: 'JVBERi0=' },
+  });
+  assert.deepEqual(contents[2].parts[3], {
+    inlineData: { mimeType: 'image/jpeg', data: '/9j/4AAQ' },
+  });
+});
+
+test('buildChatGenerateConfig enables ThinkingLevel.HIGH only when deepThink is true', () => {
+  const standard = buildChatGenerateConfig('sys', false);
+  assert.equal(standard.systemInstruction, 'sys');
+  assert.equal(standard.thinkingConfig, undefined);
+
+  const deep = buildChatGenerateConfig('sys', true);
+  assert.equal(deep.systemInstruction, 'sys');
+  assert.deepEqual(deep.thinkingConfig, { thinkingLevel: ThinkingLevel.HIGH });
+});
+
+test('streamWithRetryAndFallback passes HIGH thinking level and prioritizes gemini-helium when deepThink is true', async () => {
+  const seenConfigs: Array<{ model: string; thinkingLevel?: string }> = [];
+
+  const modelsApi = {
+    async generateContentStream({
+      model,
+      config,
+    }: {
+      model: string;
+      config?: { thinkingConfig?: { thinkingLevel?: string } };
+    }) {
+      seenConfigs.push({ model, thinkingLevel: config?.thinkingConfig?.thinkingLevel });
+      async function* gen() {
+        yield { text: 'تحليل عميق' };
+      }
+      return gen();
+    },
+  };
+
+  const deltas: string[] = [];
+  const result = await streamWithRetryAndFallback({
+    modelsApi,
+    contents: [{ role: 'user', parts: [{ text: 'حلل المسألة' }] }],
+    systemInstruction: 'sys',
+    isClosed: () => false,
+    onDelta: (t) => deltas.push(t),
+    delayFn: async () => {},
+    deepThink: true,
+  });
+
+  assert.equal(result.modelUsed, 'gemini-helium');
+  assert.deepEqual(seenConfigs, [{ model: 'gemini-helium', thinkingLevel: ThinkingLevel.HIGH }]);
+  assert.deepEqual(deltas, ['تحليل عميق']);
 });
 
 test('streamWithRetryAndFallback retries primary twice on 503/429 then falls back to next free model', async () => {

@@ -26,6 +26,16 @@ import {
   classifyLiveError,
   type IncomingHistoryMessage,
 } from './serverUtils.ts';
+import {
+  checkImagePromptSafety,
+  checkSourceImageSafetyWithGemini,
+  DailyImageQuotaStore,
+  deriveUserQuotaKey,
+  generateWithCloudflareFlux,
+  QUOTA_EXCEEDED_AR,
+  QUOTA_EXCEEDED_EN,
+  resolveDimensionsForAspectRatio,
+} from './server/cloudflareImage.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -47,7 +57,21 @@ const liveAi =
       })
     : null;
 
+const imageQuotaStore = new DailyImageQuotaStore();
+
+function readCookieValue(cookieHeader: string | undefined, name: string): string {
+  if (!cookieHeader) return '';
+  for (const part of cookieHeader.split(';')) {
+    const [k, ...rest] = part.trim().split('=');
+    if (k === name) {
+      return decodeURIComponent(rest.join('=') || '');
+    }
+  }
+  return '';
+}
+
 const app = express();
+app.set('trust proxy', true);
 app.use(express.json({ limit: '25mb' }));
 app.use((req, res, next) => {
   const origin = req.headers.origin;
@@ -58,7 +82,8 @@ app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Client-Id');
+  res.setHeader('Access-Control-Allow-Credentials', 'true');
   if (req.method === 'OPTIONS') {
     res.status(204).end();
     return;
@@ -94,6 +119,7 @@ app.post('/api/chat/stream', async (req: Request, res: Response) => {
     customInstruction = '',
     memoryContext = '',
     personality = 'friendly',
+    deepThink = false,
   } = req.body ?? {};
   const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
 
@@ -177,6 +203,7 @@ app.post('/api/chat/stream', async (req: Request, res: Response) => {
       contents,
       systemInstruction: combinedInstruction,
       isClosed: () => clientClosed,
+      deepThink: Boolean(deepThink),
       onDelta: (chunkText) => {
         sendEvent('delta', { text: chunkText });
       },
@@ -189,6 +216,120 @@ app.post('/api/chat/stream', async (req: Request, res: Response) => {
     const formatted = formatGeminiError(err, lang);
     sendEvent('error', { message: formatted.message, code: formatted.code });
     if (!res.writableEnded) res.end();
+  }
+});
+
+// Cloudflare Workers AI Image Generation & Editing endpoint (@cf/black-forest-labs/flux-2-klein-4b)
+app.post('/api/image', async (req: Request, res: Response) => {
+  const {
+    prompt,
+    aspectRatio = '1:1',
+    sourceImage,
+    language = 'ar',
+  } = req.body ?? {};
+  const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
+
+  if (typeof prompt !== 'string' || !prompt.trim()) {
+    res.status(400).json({
+      error: lang === 'ar' ? 'يرجى كتابة وصف الصورة المطلوبة.' : 'Please enter an image description.',
+      code: 'EMPTY_PROMPT',
+    });
+    return;
+  }
+
+  const isEditing = Boolean(
+    sourceImage && typeof sourceImage.data === 'string' && sourceImage.data.trim().length > 0
+  );
+
+  // 1. Server-side safety check on prompt (blocks nudity/sexual content & editing children photos)
+  const promptSafety = checkImagePromptSafety(prompt, isEditing);
+  if (!promptSafety.allowed) {
+    res.status(400).json({
+      error: lang === 'ar' ? promptSafety.messageAr : promptSafety.messageEn,
+      code: promptSafety.reason === 'child_edit_blocked' ? 'CHILD_EDIT_BLOCKED' : 'SAFETY_BLOCKED',
+    });
+    return;
+  }
+
+  // 2. When editing an uploaded image, inspect image content on server to block children/nudity edits
+  if (isEditing && sourceImage?.data) {
+    const rawBase64 = sourceImage.data.includes(',')
+      ? sourceImage.data.slice(sourceImage.data.indexOf(',') + 1)
+      : sourceImage.data;
+    const visionSafety = await checkSourceImageSafetyWithGemini(
+      getAiClient(),
+      rawBase64,
+      typeof sourceImage.mimeType === 'string' ? sourceImage.mimeType : 'image/jpeg'
+    );
+    if (!visionSafety.allowed) {
+      res.status(400).json({
+        error: lang === 'ar' ? visionSafety.messageAr : visionSafety.messageEn,
+        code: visionSafety.reason === 'child_edit_blocked' ? 'CHILD_EDIT_BLOCKED' : 'SAFETY_BLOCKED',
+      });
+      return;
+    }
+  }
+
+  // 3. Enforce per-user daily limit of 5 images on the server
+  const cookieClientId = readCookieValue(req.headers.cookie, 'aan_client_id');
+  const headerClientId = typeof req.headers['x-client-id'] === 'string' ? req.headers['x-client-id'] : '';
+  const activeClientId = cookieClientId || headerClientId;
+  if (!cookieClientId && /^[a-zA-Z0-9_-]{8,80}$/.test(activeClientId)) {
+    res.cookie('aan_client_id', activeClientId, {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'none',
+      partitioned: true,
+      maxAge: 30 * 24 * 60 * 60 * 1000,
+    });
+  }
+  const userKey = deriveUserQuotaKey(activeClientId, req.ip);
+  const slot = imageQuotaStore.reserveSlot(userKey);
+  if (!slot.allowed) {
+    res.status(429).json({
+      error: lang === 'ar' ? QUOTA_EXCEEDED_AR : QUOTA_EXCEEDED_EN,
+      code: 'DAILY_QUOTA_EXCEEDED',
+      limit: slot.limit,
+      used: slot.used,
+      remaining: 0,
+    });
+    return;
+  }
+
+  const { aspectRatio: safeRatio, width, height } = resolveDimensionsForAspectRatio(aspectRatio);
+
+  try {
+    const generated = await generateWithCloudflareFlux({
+      prompt: prompt.trim(),
+      width,
+      height,
+      sourceImage: isEditing ? sourceImage : null,
+    });
+
+    res.json({
+      imageUrl: generated.imageUrl,
+      mimeType: generated.mimeType,
+      prompt: prompt.trim(),
+      aspectRatio: safeRatio,
+      width: generated.width,
+      height: generated.height,
+      quota: {
+        limit: slot.limit,
+        used: slot.used,
+        remaining: slot.remaining,
+      },
+    });
+  } catch (err) {
+    // Refund quota slot if generation did not produce an image (e.g., missing config or upstream failure)
+    imageQuotaStore.releaseSlot(userKey);
+    const status = (err as { status?: number })?.status ?? 502;
+    const code = (err as { code?: string })?.code ?? 'CLOUDFLARE_IMAGE_ERROR';
+    const message = err instanceof Error ? err.message : String(err);
+    console.error('[api/image] error:', message);
+    res.status(status).json({
+      error: message,
+      code,
+    });
   }
 });
 

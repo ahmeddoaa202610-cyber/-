@@ -2,13 +2,15 @@ import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } fro
 import {
   ArrowUp,
   AudioLines,
+  Brain,
+  Camera,
   FileText,
   Image as ImageIcon,
   MessageSquare,
   Mic,
   MicOff,
-  Paperclip,
   Plus,
+  Sparkles,
   Square,
   Wand2,
   X,
@@ -36,6 +38,8 @@ interface ComposerProps {
   onOpenVoiceMode: () => void;
   editingImage: ChatMessage | null;
   onCancelEditImage: () => void;
+  deepThink: boolean;
+  onToggleDeepThink: () => void;
   strings: UiStrings;
   centered?: boolean;
 }
@@ -61,11 +65,15 @@ export function Composer({
   onOpenVoiceMode,
   editingImage,
   onCancelEditImage,
+  deepThink,
+  onToggleDeepThink,
   strings,
   centered = false,
 }: ComposerProps) {
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const editImageInputRef = useRef<HTMLInputElement>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
@@ -128,6 +136,32 @@ export function Composer({
 
   return (
     <div className={`w-full ${centered ? 'max-w-3xl' : 'mx-auto max-w-3xl px-3 sm:px-4'}`}>
+      {/* Active Deep Think indicator chip */}
+      {deepThink && mode === 'chat' && (
+        <div
+          data-testid="deep-think-indicator"
+          className="mb-2 flex items-center justify-between gap-2 rounded-2xl border border-sky-400/60 bg-white/95 px-3 py-1.5 text-xs shadow-xs dark:border-sky-500/50 dark:bg-[#17171C]/95"
+        >
+          <div className="flex items-center gap-2">
+            <Brain className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+            <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+              {strings.deepThinkOption}
+            </span>
+            <span className="rounded-md bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 dark:bg-sky-900/60 dark:text-sky-200">
+              {strings.deepThinkOn}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onToggleDeepThink}
+            aria-label={`${strings.deepThinkOption}: ${strings.deepThinkOff}`}
+            className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-1.5 py-0.5 text-zinc-900 hover:bg-zinc-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Active Image Generation Mode indicator chip (only shown when Image Mode is selected via +) */}
       {mode === 'image' && (
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs dark:border-zinc-800 dark:bg-[#17171C]">
@@ -207,7 +241,11 @@ export function Composer({
               )}
               <div className="min-w-0 max-w-[140px]">
                 <p className="truncate font-medium text-zinc-800 dark:text-zinc-200">{att.name}</p>
-                <p className="text-[11px] text-zinc-500 tabular-nums">{formatFileSize(att.size)}</p>
+                <p className="text-[11px] text-zinc-500 tabular-nums">
+                  {att.kind !== 'image'
+                    ? `${att.mimeType === 'application/pdf' || /\.pdf$/i.test(att.name) ? 'PDF' : 'TXT'} · ${formatFileSize(att.size)}`
+                    : formatFileSize(att.size)}
+                </p>
               </div>
               <button
                 type="button"
@@ -224,11 +262,30 @@ export function Composer({
 
       {/* Hidden file inputs */}
       <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleFileChange}
+        data-testid="camera-file-input"
+        className="hidden"
+      />
+      <input
+        ref={photoInputRef}
+        type="file"
+        multiple
+        accept="image/*"
+        onChange={handleFileChange}
+        data-testid="photo-file-input"
+        className="hidden"
+      />
+      <input
         ref={fileInputRef}
         type="file"
         multiple
-        accept="image/*,.pdf,.txt,.md,.csv,.json,.js,.ts,.tsx,.jsx,.py,.html,.css,.sql,.xml"
+        accept=".pdf,.txt,application/pdf,text/plain"
         onChange={handleFileChange}
+        data-testid="document-file-input"
         className="hidden"
       />
       <input
@@ -239,7 +296,7 @@ export function Composer({
         className="hidden"
       />
 
-      {/* Single Capsule Input Bar: [ + | Textarea | Mic | (Send/Stop) | Purple Voice Circle ] */}
+      {/* Single Capsule Input Bar: [ + | Textarea | Mic | (Send/Stop) | Voice Circle ] */}
       <div className="relative flex w-full min-w-0 items-end gap-1.5 rounded-[28px] border border-zinc-200/90 bg-zinc-100/95 px-2 py-1.5 shadow-sm transition-colors focus-within:border-zinc-400 dark:border-zinc-800/90 dark:bg-[#1C1C20] dark:focus-within:border-zinc-600">
         {/* + Menu trigger */}
         <div className="relative shrink-0" ref={plusMenuRef}>
@@ -250,7 +307,9 @@ export function Composer({
             title={strings.attachFile}
             aria-expanded={plusMenuOpen}
             aria-haspopup="menu"
-            className="flex h-9 w-9 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100"
+            className={`flex h-9 w-9 items-center justify-center rounded-full border bg-white text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 ${
+              deepThink ? 'border-sky-500 ring-2 ring-sky-400/50' : 'border-zinc-200'
+            }`}
           >
             <Plus className="h-5 w-5" />
           </button>
@@ -258,8 +317,36 @@ export function Composer({
           {plusMenuOpen && (
             <div
               role="menu"
-              className="absolute bottom-12 start-0 z-30 min-w-[190px] overflow-hidden rounded-2xl border border-zinc-200 bg-white py-1.5 shadow-xl text-zinc-900"
+              className="absolute bottom-12 start-0 z-30 min-w-[215px] overflow-hidden rounded-2xl border border-zinc-200 bg-white py-1.5 shadow-xl text-zinc-900"
             >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setPlusMenuOpen(false);
+                  onModeChange('chat');
+                  cameraInputRef.current?.click();
+                }}
+                className="flex w-full items-center gap-2.5 bg-white px-3.5 py-2 text-start text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-100"
+              >
+                <Camera className="h-4 w-4 text-zinc-900" />
+                <span>{strings.cameraOption}</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setPlusMenuOpen(false);
+                  onModeChange('chat');
+                  photoInputRef.current?.click();
+                }}
+                className="flex w-full items-center gap-2.5 bg-white px-3.5 py-2 text-start text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-100"
+              >
+                <ImageIcon className="h-4 w-4 text-zinc-900" />
+                <span>{strings.photosOption}</span>
+              </button>
+
               <button
                 type="button"
                 role="menuitem"
@@ -268,29 +355,67 @@ export function Composer({
                   onModeChange('chat');
                   fileInputRef.current?.click();
                 }}
-                className="flex w-full items-center gap-2.5 bg-white px-3.5 py-2 text-start text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-100"
+                className="flex w-full items-center justify-between gap-2.5 bg-white px-3.5 py-2 text-start text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-100"
               >
-                <Paperclip className="h-4 w-4 text-zinc-900" />
-                <span>{strings.attachFile}</span>
+                <span className="flex items-center gap-2.5">
+                  <FileText className="h-4 w-4 text-zinc-900" />
+                  <span>{strings.filesOption}</span>
+                </span>
+                <span className="text-[10px] font-medium text-zinc-500">{strings.filesSubtitle}</span>
               </button>
+
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={deepThink}
+                onClick={() => {
+                  onModeChange('chat');
+                  onToggleDeepThink();
+                  setPlusMenuOpen(false);
+                }}
+                className={`flex w-full items-center justify-between gap-2.5 bg-white px-3.5 py-2 text-start text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-100 ${
+                  deepThink ? 'border-s-2 border-sky-500' : ''
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Brain className="h-4 w-4 text-zinc-900" />
+                  <span>{strings.deepThinkOption}</span>
+                </span>
+                <span
+                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                    deepThink
+                      ? 'bg-sky-100 text-sky-800'
+                      : 'bg-zinc-100 text-zinc-600'
+                  }`}
+                >
+                  {deepThink ? strings.deepThinkOn : strings.deepThinkOff}
+                </span>
+              </button>
+
+              <div className="my-1 border-t border-zinc-200" />
 
               <button
                 type="button"
                 role="menuitem"
                 onClick={() => {
                   setPlusMenuOpen(false);
-                  onModeChange(mode === 'image' ? 'chat' : 'image');
+                  if (mode === 'image' && !editingImage) {
+                    onModeChange('chat');
+                  } else {
+                    onCancelEditImage();
+                    onModeChange('image');
+                  }
                 }}
                 className="flex w-full items-center gap-2.5 bg-white px-3.5 py-2 text-start text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-100"
               >
-                {mode === 'image' ? (
+                {mode === 'image' && !editingImage ? (
                   <>
                     <MessageSquare className="h-4 w-4 text-zinc-900" />
                     <span>{strings.chatMode}</span>
                   </>
                 ) : (
                   <>
-                    <ImageIcon className="h-4 w-4 text-zinc-900" />
+                    <Sparkles className="h-4 w-4 text-zinc-900" />
                     <span>{strings.imageMode}</span>
                   </>
                 )}

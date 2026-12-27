@@ -44,6 +44,7 @@ import {
 } from './utils/memory';
 import { SILENT_WAV_DATA_URI, migrateVoiceSettings } from './utils/voiceProfile';
 import { getFullServerUrl } from './utils/apiConfig';
+import { getOrCreateClientId, resizeImageDataUrlForFlux } from './utils/imageResize';
 import { AHMED_AVATAR_URL, BrandLogo, preloadCoreBrandAssets } from './components/BrandLogo';
 import { Composer } from './components/Composer';
 import { MessageItem, type SpeechStatus } from './components/MessageItem';
@@ -122,6 +123,7 @@ export default function App() {
   const [mode, setMode] = useState<ComposerMode>('chat');
   const [aspectRatio, setAspectRatio] = useState<ImageAspectRatio>('1:1');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [deepThink, setDeepThink] = useState(false);
   const [editingImage, setEditingImage] = useState<ChatMessage | null>(null);
   const [isBusy, setIsBusy] = useState(false);
 
@@ -735,8 +737,10 @@ export default function App() {
           continue;
         }
 
-        const isImage = file.type.startsWith('image/');
-        const isPdf = file.type === 'application/pdf';
+        const isImage =
+          file.type.startsWith('image/') ||
+          /\.(png|jpe?g|webp|gif|heic|heif|bmp)$/i.test(file.name);
+        const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
         const isText =
           file.type.startsWith('text/') ||
           /\.(txt|md|csv|json|js|ts|tsx|jsx|py|html|css|sql|xml)$/i.test(file.name);
@@ -766,10 +770,15 @@ export default function App() {
           });
           const commaIdx = dataUrl.indexOf(',');
           const rawBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+          const inferredImageMime = /\.jpe?g$/i.test(file.name)
+            ? 'image/jpeg'
+            : /\.webp$/i.test(file.name)
+              ? 'image/webp'
+              : 'image/png';
           added.push({
             id: generateId(),
             name: file.name,
-            mimeType: file.type || (isPdf ? 'application/pdf' : 'image/png'),
+            mimeType: file.type || (isPdf ? 'application/pdf' : inferredImageMime),
             size: file.size,
             data: rawBase64,
             previewUrl: isImage ? dataUrl : undefined,
@@ -869,6 +878,7 @@ export default function App() {
             language: settings.language,
             personality: settings.assistantPersonality,
             customInstruction: settings.customInstruction,
+            deepThink,
             memoryContext: settings.memoryEnabled
               ? buildMemoryPromptBlock(memory, settings.language)
               : '',
@@ -998,6 +1008,7 @@ export default function App() {
       }
     },
     [
+      deepThink,
       memory,
       playUiChime,
       settings.assistantPersonality,
@@ -1019,7 +1030,7 @@ export default function App() {
         id: assistantMsgId,
         role: 'assistant',
         type: 'image',
-        content: prompt,
+        content: sourceMsg ? strings.editingImageProgress : strings.generatingImage,
         imagePrompt: prompt,
         aspectRatio: ratio,
         createdAt: Date.now(),
@@ -1031,19 +1042,34 @@ export default function App() {
 
       let sourceImage: { data: string; mimeType: string } | undefined;
       if (sourceMsg?.imageUrl && sourceMsg.imageUrl.startsWith('data:')) {
-        const commaIdx = sourceMsg.imageUrl.indexOf(',');
-        if (commaIdx >= 0) {
+        try {
+          const resized = await resizeImageDataUrlForFlux(
+            sourceMsg.imageUrl,
+            sourceMsg.imageMimeType || 'image/jpeg'
+          );
           sourceImage = {
-            data: sourceMsg.imageUrl.slice(commaIdx + 1),
-            mimeType: sourceMsg.imageMimeType || 'image/png',
+            data: resized.data,
+            mimeType: resized.mimeType,
           };
+        } catch {
+          const commaIdx = sourceMsg.imageUrl.indexOf(',');
+          if (commaIdx >= 0) {
+            sourceImage = {
+              data: sourceMsg.imageUrl.slice(commaIdx + 1),
+              mimeType: sourceMsg.imageMimeType || 'image/jpeg',
+            };
+          }
         }
       }
 
       try {
-        const res = await fetch(getFullServerUrl('/api/images/generate'), {
+        const res = await fetch(getFullServerUrl('/api/image'), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Client-Id': getOrCreateClientId(),
+          },
+          credentials: 'include',
           body: JSON.stringify({
             prompt,
             aspectRatio: ratio,
@@ -1053,7 +1079,7 @@ export default function App() {
         });
         const data = await res.json();
         if (!res.ok || !data.imageUrl) {
-          throw new Error('IMAGE_GENERATION_BUSY');
+          throw new Error(typeof data?.error === 'string' && data.error.trim() ? data.error : strings.busyRetryMessage);
         }
 
         setConversations((prev) =>
@@ -1077,7 +1103,8 @@ export default function App() {
                 }
           )
         );
-      } catch {
+      } catch (err) {
+        const errMsg = err instanceof Error && err.message ? err.message : strings.busyRetryMessage;
         setConversations((prev) =>
           prev.map((c) =>
             c.id !== convId
@@ -1091,7 +1118,8 @@ export default function App() {
                           type: 'text',
                           isStreaming: false,
                           error: true,
-                          content: strings.busyRetryMessage,
+                          errorDetail: errMsg,
+                          content: errMsg,
                         }
                       : m
                   ),
@@ -1102,7 +1130,7 @@ export default function App() {
         setIsBusy(false);
       }
     },
-    [settings.language, strings.busyRetryMessage]
+    [settings.language, strings.busyRetryMessage, strings.editingImageProgress, strings.generatingImage]
   );
 
   const handleSubmit = useCallback(
@@ -1277,7 +1305,10 @@ export default function App() {
         showNotice(strings.fileTooLarge);
         return;
       }
-      if (!file.type.startsWith('image/')) {
+      const isImage =
+        file.type.startsWith('image/') ||
+        /\.(png|jpe?g|webp|gif|heic|heif|bmp)$/i.test(file.name);
+      if (!isImage) {
         showNotice(strings.unsupportedFile);
         return;
       }
@@ -1288,6 +1319,7 @@ export default function App() {
           reader.onerror = () => reject(new Error('Failed to read image'));
           reader.readAsDataURL(file);
         });
+        const resized = await resizeImageDataUrlForFlux(dataUrl, file.type || 'image/jpeg');
         setMode('image');
         setEditingImage({
           id: generateId(),
@@ -1295,8 +1327,8 @@ export default function App() {
           type: 'image',
           content: file.name,
           imagePrompt: file.name,
-          imageUrl: dataUrl,
-          imageMimeType: file.type || 'image/png',
+          imageUrl: resized.dataUrl,
+          imageMimeType: resized.mimeType,
           aspectRatio,
           createdAt: Date.now(),
         });
@@ -1710,6 +1742,8 @@ export default function App() {
                 }}
                 editingImage={editingImage}
                 onCancelEditImage={() => setEditingImage(null)}
+                deepThink={deepThink}
+                onToggleDeepThink={() => setDeepThink((prev) => !prev)}
                 strings={strings}
               />
             </div>
@@ -1834,6 +1868,8 @@ export default function App() {
                 }}
                 editingImage={editingImage}
                 onCancelEditImage={() => setEditingImage(null)}
+                deepThink={deepThink}
+                onToggleDeepThink={() => setDeepThink((prev) => !prev)}
                 strings={strings}
               />
             </div>

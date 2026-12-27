@@ -5,6 +5,7 @@ import {
   Download,
   FileText,
   Image as ImageIcon,
+  Loader2,
   MoreVertical,
   Pause,
   Play,
@@ -52,6 +53,7 @@ export const MessageItem = memo(function MessageItem({
 }: MessageItemProps) {
   const [copied, setCopied] = useState(false);
   const [shared, setShared] = useState(false);
+  const [imageShared, setImageShared] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -115,6 +117,53 @@ export const MessageItem = memo(function MessageItem({
     link.remove();
   };
 
+  const handleShareImage = async () => {
+    if (!message.imageUrl) return;
+    const shareTitle = strings.brandName;
+    const shareText = message.imagePrompt || message.content || shareTitle;
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        const res = await fetch(message.imageUrl);
+        const blob = await res.blob();
+        const ext = blob.type.includes('jpeg') ? 'jpg' : 'png';
+        const file = new File([blob], `ahmed-ai-image.${ext}`, { type: blob.type || 'image/png' });
+        if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], title: shareTitle, text: shareText });
+          setImageShared(true);
+          setTimeout(() => setImageShared(false), 1800);
+          return;
+        }
+        await navigator.share({ title: shareTitle, text: shareText });
+        setImageShared(true);
+        setTimeout(() => setImageShared(false), 1800);
+        return;
+      } catch {
+        // Fall back to clipboard copy below
+      }
+    }
+
+    try {
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write && message.imageUrl.startsWith('data:')) {
+        const res = await fetch(message.imageUrl);
+        const blob = await res.blob();
+        await navigator.clipboard.write([new ClipboardItem({ [blob.type || 'image/png']: blob })]);
+      } else {
+        await navigator.clipboard.writeText(shareText);
+      }
+      setImageShared(true);
+      setTimeout(() => setImageShared(false), 1800);
+    } catch {
+      try {
+        await navigator.clipboard.writeText(shareText);
+        setImageShared(true);
+        setTimeout(() => setImageShared(false), 1800);
+      } catch {
+        // Ignore clipboard errors in restricted iframes
+      }
+    }
+  };
+
   const handleLikeToggle = () => {
     if (!onFeedback) return;
     onFeedback(message.id, message.feedback === 'like' ? null : 'like');
@@ -156,9 +205,11 @@ export const MessageItem = memo(function MessageItem({
               )}
             </div>
           )}
-          <div className="rounded-3xl bg-[#4c135e] px-4 py-2.5 text-[15px] leading-7 text-white shadow-sm whitespace-pre-wrap break-words">
-            {message.content}
-          </div>
+          {message.content.trim().length > 0 && (
+            <div className="rounded-3xl bg-[#4c135e] px-4 py-2.5 text-[15px] leading-7 text-white shadow-sm whitespace-pre-wrap break-words">
+              {message.content}
+            </div>
+          )}
         </div>
       </div>
     );
@@ -170,8 +221,11 @@ export const MessageItem = memo(function MessageItem({
         {/* Assistant error state: plain normal text + Retry button (no red box or technical details) */}
         {message.error ? (
           <div className="space-y-2.5">
-            <p className="text-[15px] leading-7 text-zinc-100 whitespace-pre-wrap break-words">
-              {strings.busyRetryMessage}
+            <p
+              data-testid="assistant-error-text"
+              className="text-[15px] leading-7 text-zinc-100 whitespace-pre-wrap break-words"
+            >
+              {message.errorDetail || strings.busyRetryMessage}
             </p>
             {onRetry && !isBusy && (
               <button
@@ -188,9 +242,16 @@ export const MessageItem = memo(function MessageItem({
           /* AI Generated Image block */
           <div className="space-y-3">
             {message.isStreaming ? (
-              <div className="flex aspect-square max-w-md flex-col items-center justify-center gap-3 rounded-2xl bg-zinc-900 p-6 text-center">
-                <ImageIcon className="h-8 w-8 animate-pulse text-purple-400" />
-                <p className="text-sm text-zinc-300">{strings.generatingImage}</p>
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="image-loading-indicator"
+                className="flex aspect-square max-w-md flex-col items-center justify-center gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/90 p-6 text-center"
+              >
+                <Loader2 className="h-8 w-8 animate-spin text-sky-400" />
+                <p className="text-sm font-medium text-zinc-200">
+                  {message.content || strings.generatingImage}
+                </p>
               </div>
             ) : message.imageUrl ? (
               <div className="max-w-lg space-y-2.5">
@@ -216,6 +277,18 @@ export const MessageItem = memo(function MessageItem({
                     <Download className="h-3.5 w-3.5" />
                     <span>{strings.downloadImage}</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={handleShareImage}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 whitespace-nowrap"
+                  >
+                    {imageShared ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-700" />
+                    ) : (
+                      <Share2 className="h-3.5 w-3.5" />
+                    )}
+                    <span>{imageShared ? strings.imageShared : strings.shareImage}</span>
+                  </button>
                   {onEditImage && (
                     <button
                       type="button"
@@ -224,18 +297,7 @@ export const MessageItem = memo(function MessageItem({
                       className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 disabled:opacity-50 whitespace-nowrap"
                     >
                       <Wand2 className="h-3.5 w-3.5" />
-                      <span>{strings.editImage}</span>
-                    </button>
-                  )}
-                  {onRegenerateImage && (
-                    <button
-                      type="button"
-                      onClick={() => onRegenerateImage(message)}
-                      disabled={isBusy}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 disabled:opacity-50 whitespace-nowrap"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      <span>{strings.regenerateImage}</span>
+                      <span>{strings.editAgain}</span>
                     </button>
                   )}
                 </div>
