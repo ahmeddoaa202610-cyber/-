@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   Bell,
   Brain,
+  Camera,
   Check,
   ChevronDown,
   Download,
@@ -13,6 +14,7 @@ import {
   MessageSquareText,
   Moon,
   Play,
+  RotateCcw,
   Shield,
   Sparkles,
   Sun,
@@ -33,7 +35,6 @@ import { getFullServerUrl } from '../utils/apiConfig';
 import type { UiStrings } from '../utils/i18n';
 import type { UserMemory } from '../utils/memory';
 import { VOICE_OPTIONS } from '../utils/voiceProfile';
-import { AHMED_AVATAR_URL } from './BrandLogo';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -93,6 +94,7 @@ export function SettingsModal({
 
   const sectionRefs = useRef<Partial<Record<SectionId, HTMLElement | null>>>({});
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -118,6 +120,42 @@ export function SettingsModal({
     setSavedToast(true);
     if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
     savedTimerRef.current = setTimeout(() => setSavedToast(false), 1600);
+  };
+
+  const handleAvatarFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !file.type.startsWith('image/')) return;
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!rawUrl) return;
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const size = 256;
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            patchWithFeedback({ accountAvatar: rawUrl });
+            return;
+          }
+          const minSide = Math.min(img.width, img.height);
+          const sx = Math.max(0, (img.width - minSide) / 2);
+          const sy = Math.max(0, (img.height - minSide) / 2);
+          ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+          const compact = canvas.toDataURL('image/jpeg', 0.85);
+          patchWithFeedback({ accountAvatar: compact });
+        } catch {
+          patchWithFeedback({ accountAvatar: rawUrl });
+        }
+      };
+      img.src = rawUrl;
+    };
+    reader.readAsDataURL(file);
   };
 
   const jumpToSection = (id: SectionId) => {
@@ -283,27 +321,69 @@ export function SettingsModal({
             data-testid="settings-section-account"
             className="rounded-2xl border border-zinc-200 bg-white/95 p-5 shadow-xs dark:border-zinc-800 dark:bg-[#14141A] space-y-4"
           >
-            <div className="flex items-center gap-3.5">
-              <div
-                className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full p-[2.5px]"
-                style={{
-                  background:
-                    'linear-gradient(135deg, #ffffff 0%, #bae6fd 35%, #38bdf8 70%, #2563eb 100%)',
-                }}
-              >
-                <img
-                  src={AHMED_AVATAR_URL}
-                  alt={settings.displayName || strings.brandName}
-                  className="h-full w-full rounded-full object-cover object-[28%_18%]"
-                />
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-3.5">
+                <div
+                  className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full p-[2.5px]"
+                  style={{
+                    background:
+                      'linear-gradient(135deg, #ffffff 0%, #bae6fd 35%, #38bdf8 70%, #2563eb 100%)',
+                  }}
+                >
+                  {settings.accountAvatar ? (
+                    <img
+                      src={settings.accountAvatar}
+                      alt={settings.displayName || strings.sectionAccount}
+                      data-testid="settings-account-avatar-img"
+                      className="h-full w-full rounded-full object-cover"
+                    />
+                  ) : (
+                    <div
+                      data-testid="settings-account-avatar-default"
+                      aria-label={isRtl ? 'صورة الحساب الافتراضية' : 'Default account avatar'}
+                      className="flex h-full w-full items-center justify-center rounded-full bg-zinc-100 text-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                    >
+                      <User className="h-7 w-7" />
+                    </div>
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold text-zinc-950 dark:text-white">
+                    {strings.sectionAccount}
+                  </h3>
+                  <p className="truncate text-xs text-zinc-500 dark:text-zinc-400" dir="ltr">
+                    {settings.email || (isRtl ? 'ملفك الشخصي المحلي' : 'Local profile')}
+                  </p>
+                </div>
               </div>
-              <div className="min-w-0">
-                <h3 className="text-base font-bold text-zinc-950 dark:text-white">
-                  {strings.sectionAccount}
-                </h3>
-                <p className="truncate text-xs text-zinc-500 dark:text-zinc-400" dir="ltr">
-                  {settings.email || (isRtl ? 'ملفك الشخصي المحلي' : 'Local profile')}
-                </p>
+
+              <div className="flex shrink-0 items-center gap-2">
+                <input
+                  ref={avatarInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleAvatarFileChange}
+                  className="hidden"
+                  data-testid="settings-avatar-input"
+                />
+                <button
+                  type="button"
+                  onClick={() => avatarInputRef.current?.click()}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 whitespace-nowrap"
+                >
+                  <Camera className="h-3.5 w-3.5 shrink-0" />
+                  <span>{isRtl ? 'تغيير الصورة' : 'Change photo'}</span>
+                </button>
+                {settings.accountAvatar && (
+                  <button
+                    type="button"
+                    onClick={() => patchWithFeedback({ accountAvatar: '' })}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 whitespace-nowrap"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                    <span>{isRtl ? 'الافتراضية' : 'Reset'}</span>
+                  </button>
+                )}
               </div>
             </div>
 

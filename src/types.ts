@@ -62,6 +62,7 @@ export interface AppSettings {
   voiceProfileV3?: boolean;
   displayName: string;
   email: string;
+  accountAvatar?: string;
   customInstruction: string;
   assistantPersonality: AssistantPersonality;
   memoryEnabled: boolean;

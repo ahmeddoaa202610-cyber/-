@@ -10,6 +10,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   voiceProfileV3: true,
   displayName: '',
   email: '',
+  accountAvatar: '',
   customInstruction: '',
   assistantPersonality: 'friendly',
   memoryEnabled: true,
