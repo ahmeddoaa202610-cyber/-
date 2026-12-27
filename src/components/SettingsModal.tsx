@@ -10,7 +10,6 @@ import {
   Globe,
   HelpCircle,
   Lock,
-  LogOut,
   MessageSquareText,
   Moon,
   Play,
@@ -50,7 +49,6 @@ interface SettingsModalProps {
   onClearMemory: () => void;
   onTestVoice: () => Promise<void> | void;
   isTestingVoice?: boolean;
-  onLogout: () => void;
   strings: UiStrings;
 }
 
@@ -65,8 +63,7 @@ type SectionId =
   | 'notifications'
   | 'privacy'
   | 'deleteChats'
-  | 'help'
-  | 'logout';
+  | 'help';
 
 export function SettingsModal({
   isOpen,
@@ -82,13 +79,11 @@ export function SettingsModal({
   onClearMemory,
   onTestVoice,
   isTestingVoice = false,
-  onLogout,
   strings,
 }: SettingsModalProps) {
   const [activeSection, setActiveSection] = useState<SectionId>('account');
   const [confirmClearChats, setConfirmClearChats] = useState(false);
   const [confirmClearMemory, setConfirmClearMemory] = useState(false);
-  const [confirmLogout, setConfirmLogout] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [connStatus, setConnStatus] = useState<'idle' | 'checking' | 'ok' | 'fail'>('idle');
@@ -173,7 +168,6 @@ export function SettingsModal({
     { id: 'privacy', label: strings.sectionPrivacy, icon: Shield },
     { id: 'deleteChats', label: strings.sectionDeleteChats, icon: Trash2 },
     { id: 'help', label: strings.sectionHelp, icon: HelpCircle },
-    { id: 'logout', label: strings.sectionLogout, icon: LogOut },
   ];
 
   const personalityOptions: Array<{
@@ -258,7 +252,7 @@ export function SettingsModal({
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
-            const isDanger = item.id === 'deleteChats' || item.id === 'logout';
+            const isDanger = item.id === 'deleteChats';
             return (
               <button
                 key={item.id}
@@ -308,7 +302,7 @@ export function SettingsModal({
                   {strings.sectionAccount}
                 </h3>
                 <p className="truncate text-xs text-zinc-500 dark:text-zinc-400" dir="ltr">
-                  {settings.email || (isRtl ? 'حساب مسجّل' : 'Signed-in account')}
+                  {settings.email || (isRtl ? 'ملفك الشخصي المحلي' : 'Local profile')}
                 </p>
               </div>
             </div>
@@ -341,10 +335,11 @@ export function SettingsModal({
                   id="settings-email"
                   type="email"
                   dir="ltr"
-                  readOnly
+                  maxLength={160}
                   value={settings.email}
+                  onChange={(e) => patchWithFeedback({ email: e.target.value })}
                   placeholder="name@example.com"
-                  className="w-full cursor-default rounded-xl border border-zinc-200 bg-zinc-100 px-3.5 py-2.5 text-sm text-zinc-600 outline-none dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-400"
+                  className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-900 outline-none focus:border-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
                 />
               </div>
             </div>
@@ -934,54 +929,6 @@ export function SettingsModal({
             </div>
           </section>
 
-          {/* 12. تسجيل الخروج (Log Out) */}
-          <section
-            ref={(el) => {
-              sectionRefs.current.logout = el;
-            }}
-            data-testid="settings-section-logout"
-            className="rounded-2xl border border-zinc-200 bg-white/95 p-5 shadow-xs dark:border-zinc-800 dark:bg-[#14141A] space-y-3"
-          >
-            <div className="flex items-center gap-2 text-sm font-bold text-zinc-950 dark:text-white">
-              <LogOut className="h-4 w-4 text-red-600" />
-              <h3>{strings.logoutTitle}</h3>
-            </div>
-            <p className="text-xs leading-5 text-zinc-600 dark:text-zinc-400">{strings.logoutDesc}</p>
-
-            {!confirmLogout ? (
-              <button
-                type="button"
-                onClick={() => setConfirmLogout(true)}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-white px-4 py-2.5 text-sm font-semibold text-red-700 shadow-xs transition-colors hover:bg-red-50"
-              >
-                <LogOut className="h-4 w-4" />
-                <span>{strings.sectionLogout}</span>
-              </button>
-            ) : (
-              <div className="space-y-2.5 rounded-xl border border-red-300 bg-red-50 p-3.5 dark:border-red-900 dark:bg-red-950/50">
-                <p className="text-sm text-red-800 dark:text-red-200">{strings.logoutConfirm}</p>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfirmLogout(false);
-                      onLogout();
-                    }}
-                    className="rounded-lg border border-red-300 bg-white px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50"
-                  >
-                    {strings.sectionLogout}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmLogout(false)}
-                    className="rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-900 hover:bg-zinc-100"
-                  >
-                    {strings.cancel}
-                  </button>
-                </div>
-              </div>
-            )}
-          </section>
         </div>
       </div>
     </div>

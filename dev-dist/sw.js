@@ -67,8 +67,11 @@ if (!self.define) {
     });
   };
 }
-define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
+define(['./workbox-bcb628bb'], (function (workbox) { 'use strict';
 
+  workbox.setCacheNameDetails({
+    prefix: "ahmed-ai-pwa-v4"
+  });
   self.skipWaiting();
   workbox.clientsClaim();
   /**
@@ -78,7 +81,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "index.html",
-    "revision": "0.sk8ogbr0mho"
+    "revision": "0.vd5kjhotkj8"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html"), {
@@ -86,7 +89,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     denylist: [/^\/api\//]
   }));
   workbox.registerRoute(/^https:\/\/fonts\.googleapis\.com\/.*/i, new workbox.CacheFirst({
-    "cacheName": "google-fonts-cache",
+    "cacheName": "google-fonts-cache-v4",
     plugins: [new workbox.ExpirationPlugin({
       maxEntries: 10,
       maxAgeSeconds: 31536000
@@ -95,7 +98,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     })]
   }), 'GET');
   workbox.registerRoute(/^https:\/\/fonts\.gstatic\.com\/.*/i, new workbox.CacheFirst({
-    "cacheName": "gstatic-fonts-cache",
+    "cacheName": "gstatic-fonts-cache-v4",
     plugins: [new workbox.ExpirationPlugin({
       maxEntries: 10,
       maxAgeSeconds: 31536000
