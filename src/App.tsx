@@ -213,8 +213,10 @@ export default function App() {
       setUserDataLoading(true);
 
       try {
-        const [profileSettings, loadedMemory, loadedConvs] = await Promise.all([
-          loadOrCreateUserProfile(user, DEFAULT_SETTINGS),
+        const profileSettings = await loadOrCreateUserProfile(user, DEFAULT_SETTINGS);
+        if (authEpochRef.current !== epoch) return;
+
+        const [loadedMemory, loadedConvs] = await Promise.all([
           loadUserMemoryFromFirestore(user.uid),
           loadUserConversationsFromFirestore(user.uid),
         ]);

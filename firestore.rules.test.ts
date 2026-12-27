@@ -29,6 +29,7 @@ test('firestore.rules covers every collection declared in firebase-blueprint.jso
   assert.match(rulesContent, /match \/memory\/\{memoryId\}/);
   assert.match(rulesContent, /match \/conversations\/\{conversationId\}/);
   assert.match(rulesContent, /match \/messages\/\{messageId\}/);
+  assert.equal((rulesContent.match(/resource == null \|\| existing\(\)\.ownerId == request\.auth\.uid/g) || []).length, 3);
 });
 
 test('firestore.rules guards Dirty Dozen attack vectors (ID poisoning, shadow keys, immutability, timestamps, query enforcement)', () => {

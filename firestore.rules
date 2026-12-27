@@ -163,7 +163,7 @@ service cloud.firestore {
       // 2. Private Long-Term Memory
       match /memory/{memoryId} {
         allow get: if isOwner(userId) && isValidId(userId) && isValidId(memoryId)
-          && existing().ownerId == request.auth.uid;
+          && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId)
           && existing().ownerId == request.auth.uid;
         allow create: if isOwner(userId)
@@ -190,7 +190,7 @@ service cloud.firestore {
       // 3. Private Conversations
       match /conversations/{conversationId} {
         allow get: if isOwner(userId) && isValidId(userId) && isValidId(conversationId)
-          && existing().ownerId == request.auth.uid;
+          && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId)
           && existing().ownerId == request.auth.uid;
         allow create: if isOwner(userId)
@@ -218,7 +218,7 @@ service cloud.firestore {
         // 4. Messages inside Private Conversation (Master Gate on parent conversation)
         match /messages/{messageId} {
           allow get: if isOwner(userId) && isValidId(userId) && isValidId(conversationId) && isValidId(messageId)
-            && existing().ownerId == request.auth.uid;
+            && (resource == null || existing().ownerId == request.auth.uid);
           allow list: if isOwner(userId)
             && existing().ownerId == request.auth.uid;
           allow create: if isOwner(userId)
