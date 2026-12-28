@@ -139,3 +139,18 @@ test('formatGeminiError hides raw JSON technical details on overload/error', () 
   assert.equal(formatted.message, 'في ضغط دلوقتي، جرّب تاني بعد شوية');
   assert.equal(formatted.message.includes('raw json'), false);
 });
+
+test('CORE_IDENTITY_INSTRUCTION and SYSTEM_INSTRUCTION encode creator profile, identity lock, natural Egyptian persona, and preserved app features', async () => {
+  const { CORE_IDENTITY_INSTRUCTION, SYSTEM_INSTRUCTION } = await import('./serverUtils.ts');
+  assert.ok(CORE_IDENTITY_INSTRUCTION.includes('أحمد أبو النيل'));
+  assert.ok(CORE_IDENTITY_INSTRUCTION.includes('حسن محمد حسن محمد'));
+  assert.ok(CORE_IDENTITY_INSTRUCTION.includes('18 سنة'));
+  assert.ok(CORE_IDENTITY_INSTRUCTION.includes('مساعد ذكاء اصطناعي'));
+  assert.ok(CORE_IDENTITY_INSTRUCTION.includes('لا تبدأ كل إجابة بكلمة "بص"'));
+  assert.ok(CORE_IDENTITY_INSTRUCTION.includes('لا تخترع أحداثاً أو معلومات'));
+  assert.equal(CORE_IDENTITY_INSTRUCTION.includes('وطموحه وشغفه بالتكنولوجيا'), false);
+
+  // Preserved existing app capabilities
+  assert.ok(SYSTEM_INSTRUCTION.includes('ابعتلي الصورة من زرار + واكتب عايز تغير إيه'));
+  assert.ok(SYSTEM_INSTRUCTION.includes('اكتب: شغل واسم الأغنية'));
+});
