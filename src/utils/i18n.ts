@@ -292,7 +292,7 @@ const AR: UiStrings = {
   sectionAccount: 'الحساب',
   sectionAppearance: 'المظهر',
   sectionLanguage: 'اللغة',
-  sectionVoice: 'الصوت وسرعته',
+  sectionVoice: 'إعدادات الصوت',
   sectionPersonality: 'شخصية المساعد',
   sectionCustomInstruction: 'تعليمات مخصصة',
   sectionMemory: 'الذاكرة',

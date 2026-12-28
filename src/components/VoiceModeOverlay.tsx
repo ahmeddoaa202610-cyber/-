@@ -11,7 +11,8 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type { AppSettings, ChatMessage, Language } from '../types';
+import type { AppSettings, ChatMessage, Language, VoicePresetId } from '../types';
+import { getVoicePreset } from '../utils/voiceProfile';
 import { getFullServerUrl, getFullWebSocketUrl, getServerOrigin } from '../utils/apiConfig';
 import { getDeviceHeaders, getOrCreateDeviceId } from '../utils/deviceId';
 import {
@@ -63,6 +64,7 @@ interface VoiceModeOverlayProps {
   onPickAttachment: () => void;
   language: Language;
   voice: AppSettings['geminiVoice'];
+  voiceProfile?: VoicePresetId;
   speechRate: number;
   personality?: AssistantPersonality;
   customInstruction?: string;
@@ -93,6 +95,7 @@ export function VoiceModeOverlay({
   onPickAttachment,
   language,
   voice,
+  voiceProfile = 'natural',
   speechRate,
   personality = 'friendly',
   customInstruction = '',
@@ -414,12 +417,14 @@ export function VoiceModeOverlay({
       const cleaned = stripMarkdownForSpeech(text);
       if (!cleaned) return false;
 
+      const activeVoicePreset = getVoicePreset(voiceProfile);
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(cleaned);
       const hasArabic = /[\u0600-\u06FF]/.test(cleaned);
       const targetLang = hasArabic ? 'ar' : 'en';
       utterance.lang = hasArabic ? 'ar-EG' : 'en-US';
-      utterance.rate = speechRate;
+      utterance.rate = Math.min(2, Math.max(0.5, speechRate * activeVoicePreset.browserRateMultiplier));
+      utterance.pitch = activeVoicePreset.browserPitch;
       utterance.volume = speakerMutedRef.current ? 0 : 1;
 
       const voices = window.speechSynthesis.getVoices();
@@ -454,7 +459,7 @@ export function VoiceModeOverlay({
       window.speechSynthesis.speak(utterance);
       return true;
     },
-    [speechRate, startSpeakingPulse]
+    [speechRate, startSpeakingPulse, voiceProfile]
   );
 
   // Automatic HTTP fallback using POST /api/voice/turn (generateContent + TTS on server)
@@ -486,6 +491,7 @@ export function VoiceModeOverlay({
             ...payload,
             language,
             voice,
+            voiceProfile,
             personality,
             customInstruction,
             memoryContext,
@@ -564,7 +570,11 @@ export function VoiceModeOverlay({
           const audio = voiceAudioElRef.current || new Audio();
           voiceAudioElRef.current = audio;
           audio.muted = speakerMutedRef.current;
-          audio.playbackRate = speechRate;
+          const activeVoicePreset = getVoicePreset(voiceProfile);
+          audio.playbackRate = Math.min(
+            1.9,
+            Math.max(0.5, speechRate * activeVoicePreset.playbackRateMultiplier)
+          );
           audio.src = data.audioDataUrl;
 
           // Connect HTML5 Audio element into AnalyserNode so real lip-sync follows voice amplitude
@@ -656,6 +666,7 @@ export function VoiceModeOverlay({
       speechRate,
       startSpeakingPulse,
       voice,
+      voiceProfile,
     ]
   );
 
@@ -898,6 +909,7 @@ export function VoiceModeOverlay({
     // Keep WS handshake URL compact (never bloat query string with long context/memory)
     const wsUrl = getFullWebSocketUrl('/api/live', {
       voice,
+      voiceProfile,
       lang: language,
       deviceId: getOrCreateDeviceId(),
     });

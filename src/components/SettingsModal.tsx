@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   Bell,
@@ -17,6 +18,7 @@ import {
   RotateCcw,
   Shield,
   Sparkles,
+  Square,
   Sun,
   Trash2,
   User,
@@ -30,11 +32,13 @@ import type {
   Language,
   Theme,
   VoiceEngine,
+  VoicePresetId,
 } from '../types';
 import { getFullServerUrl } from '../utils/apiConfig';
 import type { UiStrings } from '../utils/i18n';
 import type { UserMemory } from '../utils/memory';
-import { VOICE_OPTIONS } from '../utils/voiceProfile';
+import { VOICE_PRESETS, getVoicePreset } from '../utils/voiceProfile';
+import { VoiceCharacterAvatar } from './VoiceCharacterAvatar';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -48,8 +52,11 @@ interface SettingsModalProps {
   memory: UserMemory;
   onRemoveMemoryPreference: (index: number) => void;
   onClearMemory: () => void;
-  onTestVoice: () => Promise<void> | void;
-  isTestingVoice?: boolean;
+  onSelectVoicePreset: (presetId: VoicePresetId) => Promise<void> | void;
+  onPreviewVoice: (presetId: VoicePresetId) => Promise<void> | void;
+  onStopPreviewVoice?: () => void;
+  previewingVoiceId?: VoicePresetId | null;
+  voiceSelectionError?: string | null;
   strings: UiStrings;
 }
 
@@ -78,8 +85,11 @@ export function SettingsModal({
   memory,
   onRemoveMemoryPreference,
   onClearMemory,
-  onTestVoice,
-  isTestingVoice = false,
+  onSelectVoicePreset,
+  onPreviewVoice,
+  onStopPreviewVoice,
+  previewingVoiceId = null,
+  voiceSelectionError = null,
   strings,
 }: SettingsModalProps) {
   const [activeSection, setActiveSection] = useState<SectionId>('account');
@@ -491,116 +501,252 @@ export function SettingsModal({
             </section>
           </div>
 
-          {/* 4. اختيار الصوت وسرعته (Voice & Speed) */}
+          {/* 4. إعدادات الصوت (Voice Selection Settings) */}
           <section
             ref={(el) => {
               sectionRefs.current.voice = el;
             }}
             data-testid="settings-section-voice"
-            className="rounded-2xl border border-zinc-200 bg-white/95 p-5 shadow-xs dark:border-zinc-800 dark:bg-[#14141A] space-y-4"
+            dir={isRtl ? 'rtl' : 'ltr'}
+            className="rounded-2xl border border-zinc-800 bg-[#0A0A0E] p-4 sm:p-5 text-white shadow-lg space-y-4"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-bold text-zinc-950 dark:text-white">
-                <Volume2 className="h-4 w-4 text-sky-500" />
-                <h3>{strings.sectionVoice}</h3>
-              </div>
-              <button
-                type="button"
-                onClick={onTestVoice}
-                disabled={isTestingVoice}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 disabled:opacity-60 whitespace-nowrap"
-              >
-                <Play className="h-3.5 w-3.5 shrink-0 fill-current" />
-                <span>{strings.testVoiceLabel}</span>
-              </button>
+            {/* Header & Orange Divider */}
+            <div className="space-y-2 text-center">
+              <h3 className="text-lg sm:text-xl font-extrabold tracking-tight text-white">
+                {isRtl ? 'إعدادات الصوت' : 'Voice Settings'}
+              </h3>
+              <p className="text-xs sm:text-sm text-zinc-300">
+                {isRtl
+                  ? 'اختار الصوت اللي تحب تسمع بيه أحمد أبو النيل'
+                  : 'Choose the voice you want Ahmed Abou El Nile to speak with'}
+              </p>
+              <div className="h-[1.5px] w-full rounded-full bg-gradient-to-r from-[#F97316]/35 via-[#F97316] to-[#F97316]/35" />
             </div>
 
-            <div className="grid gap-2.5 sm:grid-cols-2">
-              {(['gemini', 'browser'] as VoiceEngine[]).map((engine) => {
-                const selected = settings.voiceEngine === engine;
+            {voiceSelectionError && (
+              <div
+                role="alert"
+                data-testid="voice-selection-error"
+                className="flex items-center gap-2.5 rounded-xl border border-red-500/40 bg-red-950/60 px-3.5 py-2.5 text-xs font-medium text-red-200"
+              >
+                <AlertCircle className="h-4 w-4 shrink-0 text-red-400" />
+                <span>{voiceSelectionError}</span>
+              </div>
+            )}
+
+            {/* Vertical Voice Cards */}
+            <div
+              role="radiogroup"
+              aria-label={isRtl ? 'اختيار الصوت' : 'Voice selection'}
+              className="space-y-2.5"
+            >
+              {VOICE_PRESETS.map((preset) => {
+                const activePresetId = settings.voicePreset ?? 'natural';
+                const selected = activePresetId === preset.id;
+                const isPreviewingThis = previewingVoiceId === preset.id;
+                const displayName = isRtl ? preset.name : preset.nameEn;
+                const displayDesc = isRtl ? preset.description : preset.descriptionEn;
+
+                const handleCardSelect = () => {
+                  void onSelectVoicePreset(preset.id);
+                  setSavedToast(true);
+                  if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+                  savedTimerRef.current = setTimeout(() => setSavedToast(false), 1600);
+                };
+
                 return (
-                  <button
-                    key={engine}
-                    type="button"
-                    onClick={() => patchWithFeedback({ voiceEngine: engine })}
-                    aria-pressed={selected}
-                    className={`flex min-h-[44px] items-center justify-between rounded-xl border bg-white px-4 py-2.5 text-start text-sm font-semibold text-zinc-900 shadow-xs transition-all hover:bg-zinc-100 ${
-                      selected ? 'border-sky-500 ring-2 ring-sky-400/50' : 'border-zinc-200'
+                  <div
+                    key={preset.id}
+                    role="radio"
+                    aria-checked={selected}
+                    tabIndex={0}
+                    data-testid={`voice-card-${preset.id}`}
+                    onClick={handleCardSelect}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleCardSelect();
+                      }
+                    }}
+                    className={`flex cursor-pointer items-center gap-2.5 sm:gap-4 rounded-2xl p-2.5 sm:p-3.5 transition-all duration-200 outline-none focus-visible:ring-2 focus-visible:ring-[#F97316] ${
+                      selected
+                        ? 'border-[1.5px] border-[#F97316] bg-gradient-to-l from-[#351906] via-[#261306] to-[#17120E] shadow-[0_0_22px_rgba(249,115,22,0.22)]'
+                        : 'border border-[#25252D] bg-[#141418] hover:border-orange-500/45 hover:bg-[#19191F]'
                     }`}
                   >
-                    <span>
-                      {engine === 'browser' ? strings.voiceEngineBrowser : strings.voiceEngineGemini}
+                    <VoiceCharacterAvatar presetId={preset.id} alt={displayName} />
+
+                    <div className="min-w-0 flex-1 text-start">
+                      <p className="text-[14px] sm:text-base font-bold leading-snug text-white">
+                        {displayName}
+                      </p>
+                      <p className="mt-0.5 text-[11px] sm:text-[13px] leading-snug text-zinc-400">
+                        {displayDesc}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid={`voice-preview-${preset.id}`}
+                      aria-label={
+                        isPreviewingThis
+                          ? isRtl
+                            ? `إيقاف تجربة ${displayName}`
+                            : `Stop preview ${displayName}`
+                          : isRtl
+                            ? `تجربة ${displayName}`
+                            : `Preview ${displayName}`
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (isPreviewingThis && onStopPreviewVoice) {
+                          onStopPreviewVoice();
+                        } else {
+                          void onPreviewVoice(preset.id);
+                        }
+                      }}
+                      className={`inline-flex h-8 sm:h-9 shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 sm:px-3.5 text-[11px] sm:text-sm font-bold text-white transition-all active:scale-95 whitespace-nowrap ${
+                        isPreviewingThis
+                          ? 'bg-orange-500 ring-2 ring-orange-300/60 shadow-[0_0_16px_rgba(249,115,22,0.5)]'
+                          : 'bg-[#EE680D] hover:bg-[#F97316] shadow-[0_2px_10px_rgba(249,115,22,0.35)]'
+                      }`}
+                    >
+                      {isPreviewingThis ? (
+                        <>
+                          <Square className="h-3.5 w-3.5 shrink-0 fill-current" />
+                          <span>{isRtl ? 'إيقاف' : 'Stop'}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="h-3.5 w-3.5 shrink-0 fill-current" />
+                          <span>{isRtl ? 'تجربة' : 'Preview'}</span>
+                        </>
+                      )}
+                    </button>
+
+                    <span
+                      aria-hidden="true"
+                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors ${
+                        selected ? 'border-[#F97316]' : 'border-zinc-500'
+                      }`}
+                    >
+                      {selected && <span className="h-2.5 w-2.5 rounded-full bg-[#F97316]" />}
                     </span>
-                    {selected && <Check className="h-4 w-4 shrink-0 text-sky-600" />}
-                  </button>
+                  </div>
                 );
               })}
             </div>
 
-            {settings.voiceEngine === 'gemini' && (
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="settings-gemini-voice"
-                  className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300"
+            {/* Bottom Selected Voice Summary Box */}
+            {(() => {
+              const activePreset = getVoicePreset(settings.voicePreset ?? 'natural');
+              const activeName = isRtl ? activePreset.name : activePreset.nameEn;
+              const bars = [12, 20, 30, 18, 34, 24, 30, 16, 12];
+              return (
+                <div
+                  data-testid="selected-voice-summary"
+                  className="flex items-center justify-between gap-3 rounded-2xl border border-[#4A250E] bg-gradient-to-l from-[#2A1508] via-[#1C110B] to-[#17110D] px-4 py-3.5"
                 >
-                  {strings.geminiVoiceLabel}
-                </label>
-                <select
-                  id="settings-gemini-voice"
-                  value={settings.geminiVoice}
-                  onChange={(e) =>
-                    patchWithFeedback({
-                      geminiVoice: e.target.value as AppSettings['geminiVoice'],
-                    })
-                  }
-                  className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-900 outline-none focus:border-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                >
-                  {VOICE_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {settings.language === 'en' ? opt.labelEn : opt.labelAr}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#F97316] text-white shadow-[0_2px_12px_rgba(249,115,22,0.45)]">
+                    <Check className="h-5 w-5 stroke-[2.5]" />
+                  </div>
 
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs font-semibold">
-                <label htmlFor="settings-speech-rate" className="text-zinc-700 dark:text-zinc-300">
-                  {strings.speechRateLabel}
-                </label>
-                <span className="font-mono text-sky-600 dark:text-sky-400 tabular-nums">
-                  {settings.speechRate.toFixed(1)}x
+                  <div className="min-w-0 flex-1 text-center">
+                    <p className="text-xs font-medium text-zinc-300">
+                      {isRtl ? 'الصوت المختار' : 'Selected Voice'}
+                    </p>
+                    <p
+                      data-testid="selected-voice-name"
+                      className="mt-0.5 truncate text-base font-extrabold text-[#F97316]"
+                    >
+                      {activeName}
+                    </p>
+                  </div>
+
+                  <div className="flex h-9 shrink-0 items-center gap-[3px]" aria-hidden="true">
+                    {bars.map((h, i) => (
+                      <span
+                        key={i}
+                        className={`w-[3px] rounded-full bg-[#F97316] transition-all ${
+                          previewingVoiceId ? 'animate-pulse' : ''
+                        }`}
+                        style={{
+                          height: `${h}px`,
+                          animationDelay: `${i * 75}ms`,
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Preserved Voice Engine, Speech Rate & AutoSpeak Controls */}
+            <div className="border-t border-zinc-800/90 pt-4 space-y-3">
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                {(['gemini', 'browser'] as VoiceEngine[]).map((engine) => {
+                  const selected = settings.voiceEngine === engine;
+                  return (
+                    <button
+                      key={engine}
+                      type="button"
+                      onClick={() => patchWithFeedback({ voiceEngine: engine })}
+                      aria-pressed={selected}
+                      className={`flex min-h-[42px] items-center justify-between rounded-xl border px-4 py-2 text-start text-xs sm:text-sm font-semibold transition-all ${
+                        selected
+                          ? 'border-[#F97316] bg-[#261409] text-white'
+                          : 'border-zinc-800 bg-[#141418] text-zinc-300 hover:border-zinc-700'
+                      }`}
+                    >
+                      <span>
+                        {engine === 'browser' ? strings.voiceEngineBrowser : strings.voiceEngineGemini}
+                      </span>
+                      {selected && <Check className="h-4 w-4 shrink-0 text-[#F97316]" />}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs font-semibold">
+                  <label htmlFor="settings-speech-rate" className="text-zinc-300">
+                    {strings.speechRateLabel}
+                  </label>
+                  <span className="font-mono text-[#F97316] tabular-nums">
+                    {settings.speechRate.toFixed(1)}x
+                  </span>
+                </div>
+                <input
+                  id="settings-speech-rate"
+                  type="range"
+                  min={0.6}
+                  max={1.8}
+                  step={0.1}
+                  value={settings.speechRate}
+                  onChange={(e) => patchWithFeedback({ speechRate: Number(e.target.value) })}
+                  className="w-full accent-[#F97316]"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-[#141418] px-4 py-3">
+                <span className="text-xs sm:text-sm font-medium text-zinc-200">
+                  {strings.autoSpeakLabel}
                 </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.autoSpeak}
+                  aria-label={strings.autoSpeakLabel}
+                  onClick={() => patchWithFeedback({ autoSpeak: !settings.autoSpeak })}
+                  className={`inline-flex h-8 min-w-[68px] shrink-0 items-center justify-center rounded-full border px-3 text-xs font-bold transition-colors ${
+                    settings.autoSpeak
+                      ? 'border-[#F97316] bg-[#F97316] text-white'
+                      : 'border-zinc-700 bg-zinc-900 text-zinc-300'
+                  }`}
+                >
+                  {settings.autoSpeak ? (isRtl ? 'مفعّل' : 'ON') : isRtl ? 'متوقف' : 'OFF'}
+                </button>
               </div>
-              <input
-                id="settings-speech-rate"
-                type="range"
-                min={0.6}
-                max={1.8}
-                step={0.1}
-                value={settings.speechRate}
-                onChange={(e) => patchWithFeedback({ speechRate: Number(e.target.value) })}
-                className="w-full accent-sky-600"
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-zinc-50/70 px-4 py-3 dark:border-zinc-800 dark:bg-zinc-900/60">
-              <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                {strings.autoSpeakLabel}
-              </span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={settings.autoSpeak}
-                aria-label={strings.autoSpeakLabel}
-                onClick={() => patchWithFeedback({ autoSpeak: !settings.autoSpeak })}
-                className={`inline-flex h-8 min-w-[68px] shrink-0 items-center justify-center rounded-full border bg-white px-3 text-xs font-bold text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 ${
-                  settings.autoSpeak ? 'border-sky-500 ring-2 ring-sky-400/40' : 'border-zinc-300'
-                }`}
-              >
-                {settings.autoSpeak ? (isRtl ? 'مفعّل' : 'ON') : isRtl ? 'متوقف' : 'OFF'}
-              </button>
             </div>
           </section>
 

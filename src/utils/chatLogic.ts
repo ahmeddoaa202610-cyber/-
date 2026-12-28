@@ -7,6 +7,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoSpeak: false,
   voiceEngine: 'gemini',
   geminiVoice: 'ar-eg-concierge-1',
+  voicePreset: 'natural',
   voiceProfileV3: true,
   displayName: '',
   email: '',

@@ -19,6 +19,7 @@ import type {
   ImageAspectRatio,
   VideoResultItem,
   VideoSearchLinks,
+  VoicePresetId,
 } from './types';
 import {
   DEFAULT_SETTINGS,
@@ -40,7 +41,16 @@ import {
   updateMemoryFromUserTurn,
   type UserMemory,
 } from './utils/memory';
-import { SILENT_WAV_DATA_URI, migrateVoiceSettings } from './utils/voiceProfile';
+import {
+  DEFAULT_VOICE_PRESET,
+  SILENT_WAV_DATA_URI,
+  VOICE_PREFERENCE_STORAGE_KEY,
+  getVoicePreset,
+  isSupportedVoicePreset,
+  loadSavedVoicePreference,
+  migrateVoiceSettings,
+  saveVoicePreference,
+} from './utils/voiceProfile';
 import { getFullServerUrl } from './utils/apiConfig';
 import { getDeviceHeaders, getOrCreateDeviceId, isStandalonePwa } from './utils/deviceId';
 import { getOrCreateClientId, resizeImageDataUrlForFlux } from './utils/imageResize';
@@ -91,15 +101,34 @@ interface SpeechRecognitionLike {
 
 function loadLocalSettings(): AppSettings {
   try {
+    const rawSavedPref = localStorage.getItem(VOICE_PREFERENCE_STORAGE_KEY);
+    const hasSavedPref = isSupportedVoicePreset(rawSavedPref);
+    const savedPref = loadSavedVoicePreference();
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) {
-      return { ...DEFAULT_SETTINGS, isSignedOut: false };
+      const preset = getVoicePreset(hasSavedPref ? savedPref : DEFAULT_VOICE_PRESET);
+      return {
+        ...DEFAULT_SETTINGS,
+        voicePreset: preset.id,
+        geminiVoice: preset.geminiVoice,
+        isSignedOut: false,
+      };
     }
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
-    return migrateVoiceSettings(
+    const migrated = migrateVoiceSettings(
       { ...DEFAULT_SETTINGS, ...parsed, isSignedOut: false },
       DEFAULT_SETTINGS
     );
+    if (hasSavedPref) {
+      const preset = getVoicePreset(savedPref);
+      migrated.voicePreset = preset.id;
+      migrated.geminiVoice = preset.geminiVoice;
+    } else {
+      const preset = getVoicePreset(migrated.voicePreset ?? DEFAULT_VOICE_PRESET);
+      migrated.voicePreset = preset.id;
+      migrated.geminiVoice = preset.geminiVoice;
+    }
+    return migrated;
   } catch {
     return { ...DEFAULT_SETTINGS, isSignedOut: false };
   }
@@ -126,7 +155,8 @@ export default function App() {
   );
   const [activeId, setActiveId] = useState<string | null>(null);
   const [memory, setMemory] = useState<UserMemory>(loadUserMemory);
-  const [isTestingVoice, setIsTestingVoice] = useState(false);
+  const [previewingVoiceId, setPreviewingVoiceId] = useState<VoicePresetId | null>(null);
+  const [voiceSelectionError, setVoiceSelectionError] = useState<string | null>(null);
 
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<ComposerMode>('chat');
@@ -161,6 +191,9 @@ export default function App() {
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const ttsAbortControllerRef = useRef<AbortController | null>(null);
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewGenIdRef = useRef(0);
   const speechProgressTimerRef = useRef<number | null>(null);
   const speechGenerationIdRef = useRef(0);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -368,7 +401,16 @@ export default function App() {
   }, []);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
-    setSettings((prev) => ({ ...prev, ...patch }));
+    setSettings((prev) => {
+      const next: AppSettings = { ...prev, ...patch };
+      if (patch.voicePreset && isSupportedVoicePreset(patch.voicePreset)) {
+        const preset = getVoicePreset(patch.voicePreset);
+        next.voicePreset = preset.id;
+        next.geminiVoice = preset.geminiVoice;
+        saveVoicePreference(preset.id);
+      }
+      return next;
+    });
   }, []);
 
   const unlockMobileAudio = useCallback((): HTMLAudioElement | null => {
@@ -532,8 +574,30 @@ export default function App() {
     setSpeechDurationSec(0);
   }, [clearSpeechProgressTimer]);
 
+  const pickBrowserVoiceForPreset = useCallback(
+    (voices: SpeechSynthesisVoice[], targetLang: 'ar' | 'en', gender: 'female' | 'male' | 'child') => {
+      const langMatches = voices.filter((v) => v.lang.toLowerCase().startsWith(targetLang));
+      const pool = langMatches.length > 0 ? langMatches : voices;
+      if (gender === 'female') {
+        const femaleHit = pool.find((v) =>
+          /female|woman|girl|hoda|laila|salma|sara|zeina|amira|mariam|samantha|victoria|karen|zira/i.test(
+            v.name
+          )
+        );
+        if (femaleHit) return femaleHit;
+      } else if (gender === 'male') {
+        const maleHit = pool.find((v) =>
+          /male|man|tariq|naayf|maged|omar|ahmed|david|mark|daniel|alex/i.test(v.name)
+        );
+        if (maleHit) return maleHit;
+      }
+      return langMatches[0] || voices.find((v) => v.default) || voices[0];
+    },
+    []
+  );
+
   const speakWithBrowser = useCallback(
-    (messageId: string, text: string, genId: number) => {
+    (messageId: string, text: string, genId: number, presetOverride?: VoicePresetId) => {
       if (speechGenerationIdRef.current !== genId) return;
       if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
         stopSpeech();
@@ -545,7 +609,12 @@ export default function App() {
         return;
       }
 
-      const estimatedSec = estimateSpeechDurationSeconds(cleaned, settings.speechRate);
+      const activePreset = getVoicePreset(presetOverride ?? settings.voicePreset);
+      const effectiveRate = Math.min(
+        2,
+        Math.max(0.5, settings.speechRate * activePreset.browserRateMultiplier)
+      );
+      const estimatedSec = estimateSpeechDurationSeconds(cleaned, effectiveRate);
       setSpeechDurationSec(estimatedSec);
       setSpeechCurrentTimeSec(0);
 
@@ -554,12 +623,11 @@ export default function App() {
       const hasArabic = /[\u0600-\u06FF]/.test(cleaned);
       const targetLang = hasArabic ? 'ar' : 'en';
       utterance.lang = hasArabic ? 'ar-EG' : 'en-US';
-      utterance.rate = settings.speechRate;
+      utterance.rate = effectiveRate;
+      utterance.pitch = activePreset.browserPitch;
 
       const voices = window.speechSynthesis.getVoices();
-      const preferred =
-        voices.find((v) => v.lang.toLowerCase().startsWith(targetLang)) ||
-        voices.find((v) => v.default);
+      const preferred = pickBrowserVoiceForPreset(voices, targetLang, activePreset.browserGender);
       if (preferred) utterance.voice = preferred;
 
       utterance.onstart = () => {
@@ -600,7 +668,14 @@ export default function App() {
       startSpeechProgressTimer(genId, estimatedSec);
       window.speechSynthesis.speak(utterance);
     },
-    [clearSpeechProgressTimer, settings.speechRate, startSpeechProgressTimer, stopSpeech]
+    [
+      clearSpeechProgressTimer,
+      pickBrowserVoiceForPreset,
+      settings.speechRate,
+      settings.voicePreset,
+      startSpeechProgressTimer,
+      stopSpeech,
+    ]
   );
 
   const speakMessage = useCallback(
@@ -641,11 +716,16 @@ export default function App() {
 
       stopSpeech();
       const genId = speechGenerationIdRef.current;
+      const activePreset = getVoicePreset(settings.voicePreset);
 
       if (settings.voiceEngine === 'gemini') {
         const cleaned = stripMarkdownForSpeech(text);
         if (!cleaned) return;
-        const estimatedSec = estimateSpeechDurationSeconds(cleaned, settings.speechRate);
+        const effectivePlaybackRate = Math.min(
+          1.9,
+          Math.max(0.5, settings.speechRate * activePreset.playbackRateMultiplier)
+        );
+        const estimatedSec = estimateSpeechDurationSeconds(cleaned, effectivePlaybackRate);
         const audio = unlockMobileAudio() || new Audio();
         audioElRef.current = audio;
         const ttsController = new AbortController();
@@ -664,7 +744,8 @@ export default function App() {
             body: JSON.stringify({
               text: cleaned,
               language: /[\u0600-\u06FF]/.test(cleaned) ? 'ar' : 'en',
-              voice: settings.geminiVoice,
+              voice: activePreset.geminiVoice,
+              voiceProfile: activePreset.id,
             }),
           });
           if (speechGenerationIdRef.current !== genId) return;
@@ -673,7 +754,7 @@ export default function App() {
           if (speechGenerationIdRef.current !== genId) return;
 
           if (!res.ok || !data.audioDataUrl) {
-            speakWithBrowser(message.id, text, genId);
+            speakWithBrowser(message.id, text, genId, activePreset.id);
             return;
           }
 
@@ -681,16 +762,16 @@ export default function App() {
           const fallbackToBrowser = () => {
             if (didFallback || speechGenerationIdRef.current !== genId) return;
             didFallback = true;
-            speakWithBrowser(message.id, text, genId);
+            speakWithBrowser(message.id, text, genId, activePreset.id);
           };
 
           audio.muted = false;
           audio.src = data.audioDataUrl;
-          audio.playbackRate = settings.speechRate;
+          audio.playbackRate = effectivePlaybackRate;
           const syncAudioDuration = () => {
             if (speechGenerationIdRef.current !== genId) return;
             if (Number.isFinite(audio.duration) && audio.duration > 0) {
-              setSpeechDurationSec(audio.duration);
+              setSpeechDurationSec(audio.duration / Math.max(0.5, effectivePlaybackRate));
             }
           };
           audio.onloadedmetadata = syncAudioDuration;
@@ -698,10 +779,10 @@ export default function App() {
           audio.ontimeupdate = () => {
             if (speechGenerationIdRef.current !== genId) return;
             if (Number.isFinite(audio.currentTime)) {
-              setSpeechCurrentTimeSec(audio.currentTime);
+              setSpeechCurrentTimeSec(audio.currentTime / Math.max(0.5, effectivePlaybackRate));
             }
             if (Number.isFinite(audio.duration) && audio.duration > 0) {
-              setSpeechDurationSec(audio.duration);
+              setSpeechDurationSec(audio.duration / Math.max(0.5, effectivePlaybackRate));
             }
           };
           audio.onplay = () => {
@@ -735,18 +816,18 @@ export default function App() {
           if ((err as Error)?.name === 'AbortError' || speechGenerationIdRef.current !== genId) {
             return;
           }
-          speakWithBrowser(message.id, text, genId);
+          speakWithBrowser(message.id, text, genId, activePreset.id);
         }
         return;
       }
 
-      speakWithBrowser(message.id, text, genId);
+      speakWithBrowser(message.id, text, genId, activePreset.id);
     },
     [
       clearSpeechProgressTimer,
-      settings.geminiVoice,
       settings.speechRate,
       settings.voiceEngine,
+      settings.voicePreset,
       speakWithBrowser,
       speakingMessageId,
       speechDurationSec,
@@ -2092,18 +2173,8 @@ export default function App() {
     const msg = activeConversation?.messages.find((m) => m.id === speakingMessageId);
     if (msg) {
       await speakMessage(msg);
-      return;
     }
-    if (speakingMessageId === '__settings_voice_test__') {
-      await speakMessage({
-        id: '__settings_voice_test__',
-        role: 'assistant',
-        type: 'text',
-        content: strings.testVoiceSample,
-        createdAt: Date.now(),
-      });
-    }
-  }, [activeConversation, speakMessage, speakingMessageId, strings.testVoiceSample]);
+  }, [activeConversation, speakMessage, speakingMessageId]);
 
   const handleExportChats = useCallback(() => {
     const blob = new Blob([JSON.stringify(conversations, null, 2)], {
@@ -2151,21 +2222,193 @@ export default function App() {
     }));
   }, []);
 
-  const handleTestVoice = useCallback(async () => {
-    unlockMobileAudio();
-    setIsTestingVoice(true);
-    try {
-      await speakMessage({
-        id: '__settings_voice_test__',
-        role: 'assistant',
-        type: 'text',
-        content: strings.testVoiceSample,
-        createdAt: Date.now(),
-      });
-    } finally {
-      setIsTestingVoice(false);
+  const stopVoicePreview = useCallback(() => {
+    previewGenIdRef.current += 1;
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    if (previewAudioRef.current) {
+      previewAudioRef.current.onended = null;
+      previewAudioRef.current.onerror = null;
+      previewAudioRef.current.pause();
+      try {
+        previewAudioRef.current.currentTime = 0;
+      } catch {
+        // ignore
+      }
     }
-  }, [speakMessage, strings.testVoiceSample, unlockMobileAudio]);
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setPreviewingVoiceId(null);
+  }, []);
+
+  const handleSelectVoicePreset = useCallback(
+    (presetId: VoicePresetId) => {
+      if (!isSupportedVoicePreset(presetId)) {
+        setVoiceSelectionError(
+          settings.language === 'ar'
+            ? 'هذا الصوت غير متاح حالياً، تم الاحتفاظ بالصوت السابق.'
+            : 'This voice is unavailable right now. Kept your previous voice.'
+        );
+        return;
+      }
+      setVoiceSelectionError(null);
+      updateSettings({ voicePreset: presetId });
+    },
+    [settings.language, updateSettings]
+  );
+
+  const handlePreviewVoice = useCallback(
+    async (presetId: VoicePresetId) => {
+      stopSpeech();
+      stopVoicePreview();
+
+      if (!isSupportedVoicePreset(presetId)) {
+        setVoiceSelectionError(
+          settings.language === 'ar'
+            ? 'هذا الصوت غير متاح حالياً، تم الاحتفاظ بالصوت السابق.'
+            : 'This voice is unavailable right now. Kept your previous voice.'
+        );
+        return;
+      }
+
+      setVoiceSelectionError(null);
+      const preset = getVoicePreset(presetId);
+      const previewGenId = previewGenIdRef.current;
+      setPreviewingVoiceId(preset.id);
+
+      const sampleText =
+        settings.language === 'ar'
+          ? `أهلاً بيك، أنا أحمد أبو النيل وده تجربة ${preset.name}.`
+          : `Hi there, I am Ahmed Abou El Nile and this is the ${preset.nameEn} preview.`;
+
+      const playBrowserSample = () => {
+        if (previewGenIdRef.current !== previewGenId) return;
+        if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+          setPreviewingVoiceId(null);
+          setVoiceSelectionError(
+            settings.language === 'ar'
+              ? 'تشغيل المعاينة الصوتية غير متاح على هذا المتصفح حالياً، تم الاحتفاظ بالصوت السابق.'
+              : 'Voice preview is unavailable in this browser right now. Previous selection preserved.'
+          );
+          return;
+        }
+        try {
+          window.speechSynthesis.cancel();
+          const utterance = new SpeechSynthesisUtterance(sampleText);
+          const hasArabic = /[\u0600-\u06FF]/.test(sampleText);
+          const targetLang: 'ar' | 'en' = hasArabic ? 'ar' : 'en';
+          utterance.lang = hasArabic ? 'ar-EG' : 'en-US';
+          utterance.pitch = preset.browserPitch;
+          utterance.rate = Math.min(
+            2,
+            Math.max(0.5, settings.speechRate * preset.browserRateMultiplier)
+          );
+          const preferred = pickBrowserVoiceForPreset(
+            window.speechSynthesis.getVoices(),
+            targetLang,
+            preset.browserGender
+          );
+          if (preferred) utterance.voice = preferred;
+          utterance.onend = () => {
+            if (previewGenIdRef.current === previewGenId) {
+              setPreviewingVoiceId(null);
+            }
+          };
+          utterance.onerror = () => {
+            if (previewGenIdRef.current === previewGenId) {
+              setPreviewingVoiceId(null);
+            }
+          };
+          window.speechSynthesis.speak(utterance);
+        } catch {
+          if (previewGenIdRef.current === previewGenId) {
+            setPreviewingVoiceId(null);
+          }
+        }
+      };
+
+      if (settings.voiceEngine === 'browser') {
+        playBrowserSample();
+        return;
+      }
+
+      const controller = new AbortController();
+      previewAbortRef.current = controller;
+
+      try {
+        const res = await fetch(getFullServerUrl('/api/tts'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...getDeviceHeaders() },
+          signal: controller.signal,
+          body: JSON.stringify({
+            text: sampleText,
+            language: settings.language,
+            voice: preset.geminiVoice,
+            voiceProfile: preset.id,
+          }),
+        });
+        if (previewGenIdRef.current !== previewGenId) return;
+
+        const data = (await res.json().catch(() => ({}))) as {
+          audioDataUrl?: string | null;
+          unavailable?: boolean;
+          error?: string;
+        };
+
+        if (!res.ok || data?.unavailable) {
+          setPreviewingVoiceId(null);
+          setVoiceSelectionError(
+            data?.error ||
+              (settings.language === 'ar'
+                ? 'هذا الصوت غير متاح حالياً، تم الاحتفاظ بالصوت السابق.'
+                : 'This voice is currently unavailable. Kept previous voice.')
+          );
+          return;
+        }
+
+        if (data?.audioDataUrl && typeof Audio !== 'undefined') {
+          if (!previewAudioRef.current) {
+            previewAudioRef.current = new Audio();
+          }
+          const audio = previewAudioRef.current;
+          audio.muted = false;
+          audio.src = data.audioDataUrl;
+          audio.playbackRate = Math.min(
+            1.9,
+            Math.max(0.5, settings.speechRate * preset.playbackRateMultiplier)
+          );
+          audio.onended = () => {
+            if (previewGenIdRef.current === previewGenId) {
+              setPreviewingVoiceId(null);
+            }
+          };
+          audio.onerror = () => {
+            playBrowserSample();
+          };
+          await audio.play().catch(() => {
+            playBrowserSample();
+          });
+          return;
+        }
+
+        playBrowserSample();
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError' || previewGenIdRef.current !== previewGenId) {
+          return;
+        }
+        playBrowserSample();
+      }
+    },
+    [
+      pickBrowserVoiceForPreset,
+      settings.language,
+      settings.speechRate,
+      settings.voiceEngine,
+      stopSpeech,
+      stopVoicePreview,
+    ]
+  );
 
   const isEmpty = !activeConversation || activeConversation.messages.length === 0;
   const lastAssistantId = useMemo(() => {
@@ -2573,7 +2816,10 @@ export default function App() {
       {/* Full Chat-App Settings Page */}
       <SettingsModal
         isOpen={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => {
+          stopVoicePreview();
+          setSettingsOpen(false);
+        }}
         settings={settings}
         onUpdateSettings={updateSettings}
         conversationsCount={conversations.length}
@@ -2583,8 +2829,11 @@ export default function App() {
         memory={memory}
         onRemoveMemoryPreference={handleRemoveMemoryPreference}
         onClearMemory={handleClearMemory}
-        onTestVoice={handleTestVoice}
-        isTestingVoice={isTestingVoice}
+        onSelectVoicePreset={handleSelectVoicePreset}
+        onPreviewVoice={handlePreviewVoice}
+        onStopPreviewVoice={stopVoicePreview}
+        previewingVoiceId={previewingVoiceId}
+        voiceSelectionError={voiceSelectionError}
         strings={strings}
       />
 
@@ -2636,6 +2885,7 @@ export default function App() {
         }}
         language={settings.language}
         voice={settings.geminiVoice}
+        voiceProfile={settings.voicePreset ?? 'natural'}
         speechRate={settings.speechRate}
         personality={settings.assistantPersonality}
         customInstruction={settings.customInstruction}

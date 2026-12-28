@@ -8,7 +8,9 @@ import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   DEFAULT_GEMINI_VOICE,
+  isSupportedVoicePreset,
   resolveServerVoice,
+  resolveVoiceProfile,
 } from './src/utils/voiceProfile.ts';
 import {
   synthesizeSpeech,
@@ -535,6 +537,7 @@ app.post('/api/voice/turn', async (req: Request, res: Response) => {
     text,
     language = 'ar',
     voice = DEFAULT_GEMINI_VOICE,
+    voiceProfile,
     memoryContext = '',
     customInstruction = '',
     personality = 'friendly',
@@ -619,10 +622,13 @@ app.post('/api/voice/turn', async (req: Request, res: Response) => {
       systemInstruction: voiceSystemInstruction,
     });
 
+    const resolvedTurnVoice = resolveVoiceProfile(voice, voiceProfile);
+
     try {
       const tts = await Promise.race([
         synthesizeSpeech({
           requestedVoice: voice,
+          voiceProfile,
           text: assistantText.slice(0, 2500),
           language: lang,
           audioAi,
@@ -639,15 +645,17 @@ app.post('/api/voice/turn', async (req: Request, res: Response) => {
         voiceUsed: tts.voiceUsed,
         voiceMode: tts.voiceMode,
         provider: tts.provider,
+        presetId: tts.presetId,
       });
     } catch {
       res.json({
         userTranscript,
         assistantText,
         audioDataUrl: null,
-        voiceUsed: DEFAULT_GEMINI_VOICE,
+        voiceUsed: resolvedTurnVoice.voiceId,
         voiceMode: 'prebuilt',
         provider: 'browser-fallback',
+        presetId: resolvedTurnVoice.presetId,
       });
     }
   } catch (err: unknown) {
@@ -662,13 +670,27 @@ app.post('/api/voice/turn', async (req: Request, res: Response) => {
 
 // Standard Gemini TTS endpoint
 app.post('/api/tts', async (req: Request, res: Response) => {
-  const { text, language = 'ar', voice = DEFAULT_GEMINI_VOICE } = req.body ?? {};
+  const { text, language = 'ar', voice = DEFAULT_GEMINI_VOICE, voiceProfile } = req.body ?? {};
   const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
 
   const deviceId = extractDeviceIdFromHeaders(req.headers);
   const policy = await enforceDeviceAndFeaturePolicy({ deviceId, feature: 'voice', language: lang });
   if (!policy.allowed) {
     res.status(policy.status).json({ error: policy.error, code: policy.code });
+    return;
+  }
+
+  if (
+    voiceProfile !== undefined &&
+    voiceProfile !== null &&
+    String(voiceProfile).trim() !== '' &&
+    !isSupportedVoicePreset(voiceProfile)
+  ) {
+    res.status(400).json({
+      error: lang === 'ar' ? 'هذا الصوت غير متاح حالياً.' : 'This voice is currently unavailable.',
+      code: 'VOICE_UNAVAILABLE',
+      unavailable: true,
+    });
     return;
   }
 
@@ -681,22 +703,33 @@ app.post('/api/tts', async (req: Request, res: Response) => {
 
   const audioAi = getAudioAiClient();
   const cleanedText = text.trim().slice(0, 3000);
+  const resolved = resolveVoiceProfile(voice, voiceProfile);
 
   try {
     const result = await synthesizeSpeech({
       requestedVoice: voice,
+      voiceProfile,
       text: cleanedText,
       language: lang,
       audioAi,
     });
 
     res.json(result);
-  } catch {
+  } catch (err) {
+    if ((err as { code?: string })?.code === 'VOICE_UNAVAILABLE') {
+      res.status(400).json({
+        error: lang === 'ar' ? 'هذا الصوت غير متاح حالياً.' : 'This voice is currently unavailable.',
+        code: 'VOICE_UNAVAILABLE',
+        unavailable: true,
+      });
+      return;
+    }
     res.json({
       audioDataUrl: null,
-      voiceUsed: DEFAULT_GEMINI_VOICE,
+      voiceUsed: resolved.voiceId,
       voiceMode: 'prebuilt',
       provider: 'browser-fallback',
+      presetId: resolved.presetId,
     });
   }
 });
@@ -857,6 +890,7 @@ async function startServer() {
 
     const reqUrl = new URL(req.url || '/api/live', `http://${req.headers.host || 'localhost'}`);
     const requestedVoice = reqUrl.searchParams.get('voice') || DEFAULT_GEMINI_VOICE;
+    const requestedVoiceProfile = reqUrl.searchParams.get('voiceProfile') || '';
     const langParam = reqUrl.searchParams.get('lang') === 'en' ? 'en' : 'ar';
     const wsDeviceId =
       extractDeviceIdFromHeaders(req.headers) ||
@@ -881,7 +915,7 @@ async function startServer() {
     const queryContext = reqUrl.searchParams.get('context') || '';
     const queryPersonality = reqUrl.searchParams.get('personality') || 'friendly';
     const queryCustom = reqUrl.searchParams.get('custom') || '';
-    const resolvedVoice = resolveServerVoice(requestedVoice);
+    const resolvedVoice = resolveVoiceProfile(requestedVoice, requestedVoiceProfile);
 
     let closed = false;
     let sessionRef: {

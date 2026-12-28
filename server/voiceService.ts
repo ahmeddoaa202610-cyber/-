@@ -1,19 +1,42 @@
 import type { GoogleGenAI } from '@google/genai';
 import type { Language } from '../src/types.ts';
-import { resolveServerVoice } from '../src/utils/voiceProfile.ts';
+import {
+  isSupportedVoicePreset,
+  resolveVoiceProfile,
+} from '../src/utils/voiceProfile.ts';
 import { isRetryableBusyError } from '../serverUtils.ts';
+import { applyRobotEffectToWavBuffer } from './robotAudio.ts';
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export async function synthesizeSpeech(params: {
   requestedVoice: unknown;
+  voiceProfile?: unknown;
   text: string;
   language: Language;
   audioAi: GoogleGenAI | null;
   rootDir?: string;
-}): Promise<{ audioDataUrl: string; voiceUsed: string; voiceMode: string; provider: string }> {
-  const { requestedVoice, text, language, audioAi } = params;
-  const resolved = resolveServerVoice(requestedVoice);
+}): Promise<{
+  audioDataUrl: string;
+  voiceUsed: string;
+  voiceMode: string;
+  provider: string;
+  presetId: string;
+}> {
+  const { requestedVoice, voiceProfile, text, language, audioAi } = params;
+
+  if (
+    voiceProfile !== undefined &&
+    voiceProfile !== null &&
+    String(voiceProfile).trim() !== '' &&
+    !isSupportedVoicePreset(voiceProfile)
+  ) {
+    const err = new Error('VOICE_UNAVAILABLE') as Error & { code?: string };
+    err.code = 'VOICE_UNAVAILABLE';
+    throw err;
+  }
+
+  const resolved = resolveVoiceProfile(requestedVoice, voiceProfile);
 
   if (!audioAi) {
     throw new Error('AUDIO_AI_UNAVAILABLE');
@@ -35,10 +58,7 @@ export async function synthesizeSpeech(params: {
               annotations: [
                 {
                   type: 'speech_metadata',
-                  style:
-                    language === 'ar'
-                      ? 'Warm, friendly, relaxed young Egyptian male speaking natural Cairo Egyptian Arabic at a clear comfortable conversational pace'
-                      : 'Warm, friendly, relaxed young Egyptian male speaking clearly and naturally at a comfortable conversational pace',
+                  style: language === 'ar' ? resolved.speechStyleAr : resolved.speechStyleEn,
                 },
               ],
             },
@@ -57,11 +77,22 @@ export async function synthesizeSpeech(params: {
 
         const audio = interaction.output_audio;
         if (audio?.data) {
+          const mimeType = audio.mime_type || 'audio/wav';
+          let finalBase64 = audio.data;
+          if (resolved.audioEffect === 'robot' && mimeType.toLowerCase().includes('wav')) {
+            try {
+              const modulated = applyRobotEffectToWavBuffer(Buffer.from(audio.data, 'base64'));
+              finalBase64 = modulated.toString('base64');
+            } catch {
+              finalBase64 = audio.data;
+            }
+          }
           return {
-            audioDataUrl: `data:${audio.mime_type || 'audio/wav'};base64,${audio.data}`,
+            audioDataUrl: `data:${mimeType};base64,${finalBase64}`,
             voiceUsed: resolved.voiceId,
             voiceMode: resolved.mode,
             provider: 'gemini',
+            presetId: resolved.presetId,
           };
         }
         throw new Error('EMPTY_TTS_AUDIO');

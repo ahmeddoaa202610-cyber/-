@@ -3,6 +3,7 @@ export type Theme = 'dark' | 'light';
 export type ComposerMode = 'chat' | 'image';
 export type ImageAspectRatio = '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
 export type VoiceEngine = 'browser' | 'gemini';
+export type VoicePresetId = 'female' | 'robot' | 'natural' | 'child' | 'mature';
 export type GeminiVoiceId =
   | 'ar-eg-concierge-1'
   | 'ar-eg-techagent-12'
@@ -77,6 +78,7 @@ export interface AppSettings {
   autoSpeak: boolean;
   voiceEngine: VoiceEngine;
   geminiVoice: GeminiVoiceId;
+  voicePreset?: VoicePresetId;
   voiceProfileV2?: boolean;
   voiceProfileV3?: boolean;
   displayName: string;

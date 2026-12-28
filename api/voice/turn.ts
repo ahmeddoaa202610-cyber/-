@@ -1,5 +1,8 @@
 import 'dotenv/config';
-import { DEFAULT_GEMINI_VOICE } from '../../src/utils/voiceProfile.ts';
+import {
+  DEFAULT_GEMINI_VOICE,
+  resolveVoiceProfile,
+} from '../../src/utils/voiceProfile.ts';
 import {
   synthesizeSpeech,
   transcribeAudioWithGemini,
@@ -44,6 +47,7 @@ export default async function handler(req: any, res: any) {
     text,
     language = 'ar',
     voice = DEFAULT_GEMINI_VOICE,
+    voiceProfile,
     personality = 'friendly',
     customInstruction = '',
     memoryContext = '',
@@ -131,10 +135,13 @@ export default async function handler(req: any, res: any) {
       systemInstruction: voiceSystemInstruction,
     });
 
+    const resolvedTurnVoice = resolveVoiceProfile(voice, voiceProfile);
+
     try {
       const tts = await Promise.race([
         synthesizeSpeech({
           requestedVoice: voice,
+          voiceProfile,
           text: assistantText.slice(0, 2500),
           language: lang,
           audioAi,
@@ -151,6 +158,7 @@ export default async function handler(req: any, res: any) {
         voiceUsed: tts.voiceUsed,
         voiceMode: tts.voiceMode,
         provider: tts.provider,
+        presetId: tts.presetId,
       });
     } catch {
       // Return assistant text cleanly so client can speak it via browser fallback without stalling
@@ -158,9 +166,10 @@ export default async function handler(req: any, res: any) {
         userTranscript,
         assistantText,
         audioDataUrl: null,
-        voiceUsed: DEFAULT_GEMINI_VOICE,
+        voiceUsed: resolvedTurnVoice.voiceId,
         voiceMode: 'prebuilt',
         provider: 'browser-fallback',
+        presetId: resolvedTurnVoice.presetId,
       });
     }
   } catch (err: unknown) {
