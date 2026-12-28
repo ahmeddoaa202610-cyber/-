@@ -44,6 +44,12 @@ import {
   searchSafeVideos,
   VideoSearchError,
 } from './server/videoSearch.ts';
+import { handleAdminApiRequest } from './server/adminHandler.ts';
+import {
+  enforceDeviceAndFeaturePolicy,
+  extractDeviceIdFromHeaders,
+  normalizeDeviceId,
+} from './server/supabaseAdmin.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -89,14 +95,22 @@ app.use((req, res, next) => {
   } else {
     res.setHeader('Access-Control-Allow-Origin', '*');
   }
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Client-Id');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, X-Client-Id, X-Device-Id, X-Admin-Password'
+  );
   res.setHeader('Access-Control-Allow-Credentials', 'true');
   if (req.method === 'OPTIONS') {
     res.status(204).end();
     return;
   }
   next();
+});
+
+// Consolidated Admin & Device Heartbeat endpoint
+app.all('/api/admin', async (req: Request, res: Response) => {
+  await handleAdminApiRequest(req, res);
 });
 
 // Health check (safe metadata only, never exposes secrets)
@@ -130,6 +144,13 @@ app.post('/api/chat/stream', async (req: Request, res: Response) => {
     deepThink = false,
   } = req.body ?? {};
   const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
+
+  const deviceId = extractDeviceIdFromHeaders(req.headers);
+  const policy = await enforceDeviceAndFeaturePolicy({ deviceId, feature: 'chat', language: lang });
+  if (!policy.allowed) {
+    res.status(policy.status).json({ error: policy.error, code: policy.code });
+    return;
+  }
 
   if (!Array.isArray(messages) || messages.length === 0) {
     res.status(400).json({
@@ -237,6 +258,13 @@ app.post('/api/image', async (req: Request, res: Response) => {
   } = req.body ?? {};
   const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
 
+  const deviceId = extractDeviceIdFromHeaders(req.headers);
+  const policy = await enforceDeviceAndFeaturePolicy({ deviceId, feature: 'images', language: lang });
+  if (!policy.allowed) {
+    res.status(policy.status).json({ error: policy.error, code: policy.code });
+    return;
+  }
+
   if (typeof prompt !== 'string' || !prompt.trim()) {
     res.status(400).json({
       error: lang === 'ar' ? 'يرجى كتابة وصف الصورة المطلوبة.' : 'Please enter an image description.',
@@ -291,11 +319,17 @@ app.post('/api/image', async (req: Request, res: Response) => {
       maxAge: 30 * 24 * 60 * 60 * 1000,
     });
   }
-  const userKey = deriveUserQuotaKey(activeClientId, req.ip);
-  const slot = imageQuotaStore.reserveSlot(userKey);
+  const userKey = deriveUserQuotaKey(activeClientId || deviceId || undefined, req.ip);
+  const dailyLimit = policy.settings.dailyImageLimit;
+  const slot = imageQuotaStore.reserveSlot(userKey, new Date(), dailyLimit);
   if (!slot.allowed) {
     res.status(429).json({
-      error: lang === 'ar' ? QUOTA_EXCEEDED_AR : QUOTA_EXCEEDED_EN,
+      error:
+        lang === 'ar'
+          ? QUOTA_EXCEEDED_AR
+          : dailyLimit === 5
+            ? QUOTA_EXCEEDED_EN
+            : `Daily image limit reached for today (${dailyLimit}/day).`,
       code: 'DAILY_QUOTA_EXCEEDED',
       limit: slot.limit,
       used: slot.used,
@@ -350,6 +384,13 @@ app.post('/api/images/generate', async (req: Request, res: Response) => {
     language = 'ar',
   } = req.body ?? {};
   const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
+
+  const deviceId = extractDeviceIdFromHeaders(req.headers);
+  const policy = await enforceDeviceAndFeaturePolicy({ deviceId, feature: 'images', language: lang });
+  if (!policy.allowed) {
+    res.status(policy.status).json({ error: policy.error, code: policy.code });
+    return;
+  }
 
   if (typeof prompt !== 'string' || !prompt.trim()) {
     res.status(400).json({
@@ -442,6 +483,13 @@ app.post('/api/stt', async (req: Request, res: Response) => {
   const { audioBase64, mimeType = 'audio/webm', language = 'ar' } = req.body ?? {};
   const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
 
+  const deviceId = extractDeviceIdFromHeaders(req.headers);
+  const policy = await enforceDeviceAndFeaturePolicy({ deviceId, feature: 'voice', language: lang });
+  if (!policy.allowed) {
+    res.status(policy.status).json({ error: policy.error, code: policy.code });
+    return;
+  }
+
   if (typeof audioBase64 !== 'string' || !audioBase64.trim()) {
     res.status(400).json({
       error: lang === 'ar' ? 'لم يتم استلام تسجيل صوتي.' : 'No audio recording received.',
@@ -493,6 +541,13 @@ app.post('/api/voice/turn', async (req: Request, res: Response) => {
     history = [],
   } = req.body ?? {};
   const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
+
+  const deviceId = extractDeviceIdFromHeaders(req.headers);
+  const policy = await enforceDeviceAndFeaturePolicy({ deviceId, feature: 'voice', language: lang });
+  if (!policy.allowed) {
+    res.status(policy.status).json({ error: policy.error, code: policy.code });
+    return;
+  }
 
   const ai = getAiClient();
   const audioAi = getAudioAiClient();
@@ -610,6 +665,13 @@ app.post('/api/tts', async (req: Request, res: Response) => {
   const { text, language = 'ar', voice = DEFAULT_GEMINI_VOICE } = req.body ?? {};
   const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
 
+  const deviceId = extractDeviceIdFromHeaders(req.headers);
+  const policy = await enforceDeviceAndFeaturePolicy({ deviceId, feature: 'voice', language: lang });
+  if (!policy.allowed) {
+    res.status(policy.status).json({ error: policy.error, code: policy.code });
+    return;
+  }
+
   if (typeof text !== 'string' || !text.trim()) {
     res.status(400).json({
       error: lang === 'ar' ? 'لا يوجد نص لقراءته.' : 'No text provided to speak.',
@@ -643,6 +705,12 @@ app.post('/api/tts', async (req: Request, res: Response) => {
 app.get('/api/youtube/search', async (req: Request, res: Response) => {
   const q = typeof req.query?.q === 'string' ? req.query.q : typeof req.query?.query === 'string' ? req.query.query : '';
   const lang: 'ar' | 'en' = req.query?.language === 'en' ? 'en' : 'ar';
+  const deviceId = extractDeviceIdFromHeaders(req.headers);
+  const policy = await enforceDeviceAndFeaturePolicy({ deviceId, feature: 'songs', language: lang });
+  if (!policy.allowed) {
+    res.status(policy.status).json({ error: policy.error, code: policy.code });
+    return;
+  }
   try {
     const result = await searchEmbeddableYouTubeTracks({ query: q, language: lang });
     res.json(result);
@@ -662,6 +730,12 @@ app.post('/api/youtube/search', async (req: Request, res: Response) => {
   const body = (req.body ?? {}) as { query?: unknown; q?: unknown; language?: unknown };
   const q = typeof body.query === 'string' ? body.query : typeof body.q === 'string' ? body.q : '';
   const lang: 'ar' | 'en' = body.language === 'en' ? 'en' : 'ar';
+  const deviceId = extractDeviceIdFromHeaders(req.headers);
+  const policy = await enforceDeviceAndFeaturePolicy({ deviceId, feature: 'songs', language: lang });
+  if (!policy.allowed) {
+    res.status(policy.status).json({ error: policy.error, code: policy.code });
+    return;
+  }
   try {
     const result = await searchEmbeddableYouTubeTracks({ query: q, language: lang });
     res.json(result);
@@ -681,6 +755,12 @@ app.post('/api/youtube/search', async (req: Request, res: Response) => {
 app.get('/api/video/search', async (req: Request, res: Response) => {
   const q = typeof req.query?.q === 'string' ? req.query.q : typeof req.query?.query === 'string' ? req.query.query : '';
   const lang: 'ar' | 'en' = req.query?.language === 'en' ? 'en' : 'ar';
+  const deviceId = extractDeviceIdFromHeaders(req.headers);
+  const policy = await enforceDeviceAndFeaturePolicy({ deviceId, feature: 'video', language: lang });
+  if (!policy.allowed) {
+    res.status(policy.status).json({ error: policy.error, code: policy.code });
+    return;
+  }
   try {
     const result = await searchSafeVideos({ query: q, language: lang });
     res.json(result);
@@ -700,6 +780,12 @@ app.post('/api/video/search', async (req: Request, res: Response) => {
   const body = (req.body ?? {}) as { query?: unknown; q?: unknown; language?: unknown };
   const q = typeof body.query === 'string' ? body.query : typeof body.q === 'string' ? body.q : '';
   const lang: 'ar' | 'en' = body.language === 'en' ? 'en' : 'ar';
+  const deviceId = extractDeviceIdFromHeaders(req.headers);
+  const policy = await enforceDeviceAndFeaturePolicy({ deviceId, feature: 'video', language: lang });
+  if (!policy.allowed) {
+    res.status(policy.status).json({ error: policy.error, code: policy.code });
+    return;
+  }
   try {
     const result = await searchSafeVideos({ query: q, language: lang });
     res.json(result);
@@ -772,6 +858,25 @@ async function startServer() {
     const reqUrl = new URL(req.url || '/api/live', `http://${req.headers.host || 'localhost'}`);
     const requestedVoice = reqUrl.searchParams.get('voice') || DEFAULT_GEMINI_VOICE;
     const langParam = reqUrl.searchParams.get('lang') === 'en' ? 'en' : 'ar';
+    const wsDeviceId =
+      extractDeviceIdFromHeaders(req.headers) ||
+      normalizeDeviceId(reqUrl.searchParams.get('deviceId'));
+    const livePolicy = await enforceDeviceAndFeaturePolicy({
+      deviceId: wsDeviceId,
+      feature: 'voice',
+      language: langParam,
+    });
+    if (!livePolicy.allowed) {
+      sendJson({
+        type: 'error',
+        category: 'policy',
+        code: livePolicy.code || 'FEATURE_DISABLED',
+        message: livePolicy.error || 'Voice unavailable',
+        errorDetail: livePolicy.error || 'Policy blocked',
+      });
+      clientWs.close(4003, 'policy');
+      return;
+    }
     const queryMemory = reqUrl.searchParams.get('memory') || '';
     const queryContext = reqUrl.searchParams.get('context') || '';
     const queryPersonality = reqUrl.searchParams.get('personality') || 'friendly';

@@ -46,6 +46,7 @@ import {
 } from './utils/memory';
 import { SILENT_WAV_DATA_URI, migrateVoiceSettings } from './utils/voiceProfile';
 import { getFullServerUrl } from './utils/apiConfig';
+import { getDeviceHeaders, getOrCreateDeviceId, isStandalonePwa } from './utils/deviceId';
 import { getOrCreateClientId, resizeImageDataUrlForFlux } from './utils/imageResize';
 import {
   attachmentToSourceMessage,
@@ -142,6 +143,8 @@ export default function App() {
   const [voiceCallActive, setVoiceCallActive] = useState(false);
   const [voiceModeVisible, setVoiceModeVisible] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [globalAnnouncement, setGlobalAnnouncement] = useState<string>('');
+  const [dismissedAnnouncement, setDismissedAnnouncement] = useState<string | null>(null);
 
   // Voice & Speech state
   const [isRecording, setIsRecording] = useState(false);
@@ -200,6 +203,48 @@ export default function App() {
   useEffect(() => {
     void clearLegacyAuthStorage();
   }, []);
+
+  // Register device UUID + standalone install state & fetch global announcement/settings gracefully
+  useEffect(() => {
+    let active = true;
+    const syncDeviceHeartbeat = async () => {
+      try {
+        const res = await fetch(getFullServerUrl('/api/admin?action=heartbeat'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getDeviceHeaders(),
+          },
+          body: JSON.stringify({
+            deviceId: getOrCreateDeviceId(),
+            installed: isStandalonePwa(),
+          }),
+        });
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => null)) as {
+          settings?: { announcement?: string };
+          device?: { blocked?: boolean } | null;
+        } | null;
+        if (!active || !data) return;
+        if (typeof data.settings?.announcement === 'string') {
+          setGlobalAnnouncement(data.settings.announcement.trim());
+        }
+        if (data.device?.blocked) {
+          setNotice(
+            settings.language === 'ar'
+              ? 'تم إيقاف هذا الجهاز من قِبل الإدارة.'
+              : 'This device has been blocked by the administrator.'
+          );
+        }
+      } catch {
+        // Ignore network/unconfigured DB errors gracefully so app always works offline or in preview
+      }
+    };
+    void syncDeviceHeartbeat();
+    return () => {
+      active = false;
+    };
+  }, [settings.language]);
 
   // Sync theme, lang, and dir on <html>
   useEffect(() => {
@@ -534,7 +579,7 @@ export default function App() {
         try {
           const res = await fetch(getFullServerUrl('/api/tts'), {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...getDeviceHeaders() },
             body: JSON.stringify({
               text: cleaned,
               language: /[\u0600-\u06FF]/.test(cleaned) ? 'ar' : 'en',
@@ -652,7 +697,7 @@ export default function App() {
 
             const sttRes = await fetch(getFullServerUrl('/api/stt'), {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: { 'Content-Type': 'application/json', ...getDeviceHeaders() },
               body: JSON.stringify({
                 audioBase64,
                 mimeType: (recorder.mimeType || 'audio/webm').split(';')[0],
@@ -933,7 +978,7 @@ export default function App() {
       try {
         const res = await fetch(getFullServerUrl('/api/chat/stream'), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...getDeviceHeaders() },
           signal: controller.signal,
           body: JSON.stringify({
             language: settings.language,
@@ -960,6 +1005,10 @@ export default function App() {
 
         if (!res.ok) {
           hadError = true;
+          const errPayload = (await res.json().catch(() => null)) as { error?: string; code?: string } | null;
+          if (res.status === 403 && errPayload?.error) {
+            throw new Error(`POLICY:${errPayload.error}`);
+          }
           throw new Error('SERVER_BUSY');
         }
 
@@ -1046,6 +1095,10 @@ export default function App() {
         if ((err as Error).name === 'AbortError') {
           return;
         }
+        const rawErrMsg = err instanceof Error ? err.message : '';
+        const displayError = rawErrMsg.startsWith('POLICY:')
+          ? rawErrMsg.slice(7)
+          : strings.busyRetryMessage;
         setConversations((prev) =>
           prev.map((c) =>
             c.id !== convId
@@ -1054,7 +1107,7 @@ export default function App() {
                   ...c,
                   messages: c.messages.map((m) =>
                     m.id === assistantMsgId
-                      ? { ...m, isStreaming: false, error: true, content: strings.busyRetryMessage }
+                      ? { ...m, isStreaming: false, error: true, content: displayError }
                       : m
                   ),
                 }
@@ -1129,6 +1182,7 @@ export default function App() {
           headers: {
             'Content-Type': 'application/json',
             'X-Client-Id': getOrCreateClientId(),
+            ...getDeviceHeaders(),
           },
           credentials: 'include',
           body: JSON.stringify({
@@ -1427,7 +1481,7 @@ export default function App() {
       try {
         const res = await fetch(getFullServerUrl('/api/youtube/search'), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...getDeviceHeaders() },
           body: JSON.stringify({ query, language: settings.language }),
         });
         const data = (await res.json().catch(() => ({}))) as {
@@ -1579,7 +1633,7 @@ export default function App() {
       try {
         const res = await fetch(getFullServerUrl('/api/video/search'), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...getDeviceHeaders() },
           body: JSON.stringify({ query, language: settings.language }),
         });
         const data = (await res.json().catch(() => ({}))) as {
@@ -2212,6 +2266,26 @@ export default function App() {
               >
                 <PhoneOff className="h-3.5 w-3.5" />
                 <span>{settings.language === 'ar' ? 'إنهاء المكالمة' : 'End'}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Global Admin Announcement Banner */}
+        {globalAnnouncement && globalAnnouncement !== dismissedAnnouncement && (
+          <div
+            data-testid="global-announcement-banner"
+            className="relative z-10 mx-auto mt-2 flex w-full max-w-3xl items-center justify-between gap-3 px-4"
+          >
+            <div className="flex w-full items-center justify-between gap-3 rounded-xl border border-sky-300/70 bg-sky-50/95 px-3.5 py-2.5 text-xs font-medium text-sky-950 shadow-xs backdrop-blur-md dark:border-sky-700/60 dark:bg-sky-950/75 dark:text-sky-100">
+              <span className="leading-5">{globalAnnouncement}</span>
+              <button
+                type="button"
+                onClick={() => setDismissedAnnouncement(globalAnnouncement)}
+                aria-label={strings.cancel}
+                className="shrink-0 rounded-full border border-zinc-200 bg-white p-1 text-zinc-900 hover:bg-zinc-100"
+              >
+                <X className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>

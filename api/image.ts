@@ -10,6 +10,10 @@ import {
   resolveDimensionsForAspectRatio,
 } from '../server/cloudflareImage.ts';
 import { getAiClient } from '../serverUtils.ts';
+import {
+  enforceDeviceAndFeaturePolicy,
+  extractDeviceIdFromHeaders,
+} from '../server/supabaseAdmin.ts';
 
 const quotaStore = new DailyImageQuotaStore();
 
@@ -26,6 +30,13 @@ export default async function handler(req: any, res: any) {
     language = 'ar',
   } = req.body ?? {};
   const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
+
+  const deviceId = extractDeviceIdFromHeaders(req.headers);
+  const policy = await enforceDeviceAndFeaturePolicy({ deviceId, feature: 'images', language: lang });
+  if (!policy.allowed) {
+    res.status(policy.status).json({ error: policy.error, code: policy.code });
+    return;
+  }
 
   if (typeof prompt !== 'string' || !prompt.trim()) {
     res.status(400).json({
@@ -67,11 +78,17 @@ export default async function handler(req: any, res: any) {
   }
 
   const headerClientId = typeof req.headers?.['x-client-id'] === 'string' ? req.headers['x-client-id'] : '';
-  const userKey = deriveUserQuotaKey(headerClientId, req.ip || req.socket?.remoteAddress);
-  const slot = quotaStore.reserveSlot(userKey);
+  const userKey = deriveUserQuotaKey(headerClientId || deviceId || undefined, req.ip || req.socket?.remoteAddress);
+  const dailyLimit = policy.settings.dailyImageLimit;
+  const slot = quotaStore.reserveSlot(userKey, new Date(), dailyLimit);
   if (!slot.allowed) {
     res.status(429).json({
-      error: lang === 'ar' ? QUOTA_EXCEEDED_AR : QUOTA_EXCEEDED_EN,
+      error:
+        lang === 'ar'
+          ? QUOTA_EXCEEDED_AR
+          : dailyLimit === 5
+            ? QUOTA_EXCEEDED_EN
+            : `Daily image limit reached for today (${dailyLimit}/day).`,
       code: 'DAILY_QUOTA_EXCEEDED',
       limit: slot.limit,
       used: slot.used,

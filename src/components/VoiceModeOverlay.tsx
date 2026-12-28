@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { AppSettings, ChatMessage, Language } from '../types';
 import { getFullServerUrl, getFullWebSocketUrl, getServerOrigin } from '../utils/apiConfig';
+import { getDeviceHeaders, getOrCreateDeviceId } from '../utils/deviceId';
 import {
   base64Int16ToFloat32,
   calculateRms,
@@ -479,7 +480,7 @@ export function VoiceModeOverlay({
 
         const res = await fetch(getFullServerUrl('/api/voice/turn'), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...getDeviceHeaders() },
           signal: controller.signal,
           body: JSON.stringify({
             ...payload,
@@ -898,6 +899,7 @@ export function VoiceModeOverlay({
     const wsUrl = getFullWebSocketUrl('/api/live', {
       voice,
       lang: language,
+      deviceId: getOrCreateDeviceId(),
     });
     activeWsUrlRef.current = wsUrl;
 

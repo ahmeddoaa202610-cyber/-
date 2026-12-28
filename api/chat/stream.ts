@@ -7,6 +7,10 @@ import {
   streamWithRetryAndFallback,
   type IncomingHistoryMessage,
 } from '../../serverUtils.ts';
+import {
+  enforceDeviceAndFeaturePolicy,
+  extractDeviceIdFromHeaders,
+} from '../../server/supabaseAdmin.ts';
 
 export default async function handler(req: any, res: any) {
   if (req.method !== 'POST') {
@@ -16,6 +20,16 @@ export default async function handler(req: any, res: any) {
 
   const { messages, language = 'ar', customInstruction = '', memoryContext = '', deepThink = false } = req.body ?? {};
   const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
+
+  const policy = await enforceDeviceAndFeaturePolicy({
+    deviceId: extractDeviceIdFromHeaders(req.headers),
+    feature: 'chat',
+    language: lang,
+  });
+  if (!policy.allowed) {
+    res.status(policy.status).json({ error: policy.error, code: policy.code });
+    return;
+  }
 
   if (!Array.isArray(messages) || messages.length === 0) {
     res.status(400).json({

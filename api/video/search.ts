@@ -1,5 +1,9 @@
 import 'dotenv/config';
 import { searchSafeVideos, VideoSearchError } from '../../server/videoSearch.ts';
+import {
+  enforceDeviceAndFeaturePolicy,
+  extractDeviceIdFromHeaders,
+} from '../../server/supabaseAdmin.ts';
 
 export default async function handler(req: any, res: any) {
   if (req.method !== 'GET' && req.method !== 'POST') {
@@ -11,6 +15,16 @@ export default async function handler(req: any, res: any) {
     req.method === 'GET' ? req.query?.q ?? req.query?.query : req.body?.query ?? req.body?.q;
   const langRaw = req.method === 'GET' ? req.query?.language : req.body?.language;
   const language: 'ar' | 'en' = langRaw === 'en' ? 'en' : 'ar';
+
+  const policy = await enforceDeviceAndFeaturePolicy({
+    deviceId: extractDeviceIdFromHeaders(req.headers),
+    feature: 'video',
+    language,
+  });
+  if (!policy.allowed) {
+    res.status(policy.status).json({ error: policy.error, code: policy.code });
+    return;
+  }
 
   try {
     const result = await searchSafeVideos({

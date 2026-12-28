@@ -3,6 +3,10 @@ import {
   getAiClient,
   formatGeminiError,
 } from '../../serverUtils.ts';
+import {
+  enforceDeviceAndFeaturePolicy,
+  extractDeviceIdFromHeaders,
+} from '../../server/supabaseAdmin.ts';
 
 export default async function handler(req: any, res: any) {
   if (req.method !== 'POST') {
@@ -17,6 +21,16 @@ export default async function handler(req: any, res: any) {
     language = 'ar',
   } = req.body ?? {};
   const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
+
+  const policy = await enforceDeviceAndFeaturePolicy({
+    deviceId: extractDeviceIdFromHeaders(req.headers),
+    feature: 'images',
+    language: lang,
+  });
+  if (!policy.allowed) {
+    res.status(policy.status).json({ error: policy.error, code: policy.code });
+    return;
+  }
 
   if (typeof prompt !== 'string' || !prompt.trim()) {
     res.status(400).json({

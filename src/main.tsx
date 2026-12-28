@@ -1,10 +1,11 @@
 import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
+import AdminDashboard from './pages/AdminDashboard.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
 
-const SW_CACHE_VERSION = 'aan-sw-v4-no-auth';
+const SW_CACHE_VERSION = 'aan-sw-v5-admin';
 const SW_VERSION_STORAGE_KEY = 'aan_sw_cache_version';
 
 async function refreshOutdatedServiceWorkerCaches(): Promise<void> {
@@ -39,8 +40,11 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   });
 }
 
+const isAdminRoute =
+  typeof window !== 'undefined' && /^\/admin(\/|$)/.test(window.location.pathname);
+
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>
-    <App />
+    {isAdminRoute ? <AdminDashboard /> : <App />}
   </ErrorBoundary>
 );

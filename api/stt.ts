@@ -1,6 +1,10 @@
 import 'dotenv/config';
 import { getAudioAiClient, formatGeminiError } from '../serverUtils.ts';
 import { transcribeAudioWithGemini } from '../server/voiceService.ts';
+import {
+  enforceDeviceAndFeaturePolicy,
+  extractDeviceIdFromHeaders,
+} from '../server/supabaseAdmin.ts';
 
 export default async function handler(req: any, res: any) {
   if (req.method !== 'POST') {
@@ -10,6 +14,16 @@ export default async function handler(req: any, res: any) {
 
   const { audioBase64, mimeType = 'audio/webm', language = 'ar' } = req.body ?? {};
   const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
+
+  const policy = await enforceDeviceAndFeaturePolicy({
+    deviceId: extractDeviceIdFromHeaders(req.headers),
+    feature: 'voice',
+    language: lang,
+  });
+  if (!policy.allowed) {
+    res.status(policy.status).json({ error: policy.error, code: policy.code });
+    return;
+  }
 
   if (typeof audioBase64 !== 'string' || !audioBase64.trim()) {
     res.status(400).json({

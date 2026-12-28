@@ -13,6 +13,10 @@ import {
   formatGeminiError,
   type IncomingHistoryMessage,
 } from '../../serverUtils.ts';
+import {
+  enforceDeviceAndFeaturePolicy,
+  extractDeviceIdFromHeaders,
+} from '../../server/supabaseAdmin.ts';
 
 export const maxDuration = 60;
 
@@ -46,6 +50,16 @@ export default async function handler(req: any, res: any) {
     history = [],
   } = parsedBody;
   const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
+
+  const policy = await enforceDeviceAndFeaturePolicy({
+    deviceId: extractDeviceIdFromHeaders(req.headers),
+    feature: 'voice',
+    language: lang,
+  });
+  if (!policy.allowed) {
+    res.status(policy.status).json({ error: policy.error, code: policy.code });
+    return;
+  }
 
   const ai = getAiClient();
   const audioAi = getAudioAiClient();

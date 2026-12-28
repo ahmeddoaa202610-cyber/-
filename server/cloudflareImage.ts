@@ -213,28 +213,44 @@ export class DailyImageQuotaStore {
     }
   }
 
-  getStatus(userKey: string, now = new Date()): { used: number; remaining: number; limit: number } {
+  getStatus(
+    userKey: string,
+    now = new Date(),
+    limitOverride?: number
+  ): { used: number; remaining: number; limit: number } {
+    const effectiveLimit =
+      typeof limitOverride === 'number' && Number.isFinite(limitOverride) && limitOverride >= 0
+        ? Math.floor(limitOverride)
+        : this.limit;
     const today = getUtcDayKey(now);
     const rec = this.cache.get(userKey);
     const used = rec && rec.day === today ? rec.count : 0;
     return {
       used,
-      remaining: Math.max(0, this.limit - used),
-      limit: this.limit,
+      remaining: Math.max(0, effectiveLimit - used),
+      limit: effectiveLimit,
     };
   }
 
-  reserveSlot(userKey: string, now = new Date()): { allowed: boolean; used: number; remaining: number; limit: number } {
+  reserveSlot(
+    userKey: string,
+    now = new Date(),
+    limitOverride?: number
+  ): { allowed: boolean; used: number; remaining: number; limit: number } {
+    const effectiveLimit =
+      typeof limitOverride === 'number' && Number.isFinite(limitOverride) && limitOverride >= 0
+        ? Math.floor(limitOverride)
+        : this.limit;
     const today = getUtcDayKey(now);
     const rec = this.cache.get(userKey);
     const current = rec && rec.day === today ? rec.count : 0;
 
-    if (current >= this.limit) {
+    if (current >= effectiveLimit) {
       return {
         allowed: false,
         used: current,
         remaining: 0,
-        limit: this.limit,
+        limit: effectiveLimit,
       };
     }
 
@@ -244,8 +260,8 @@ export class DailyImageQuotaStore {
     return {
       allowed: true,
       used: next,
-      remaining: Math.max(0, this.limit - next),
-      limit: this.limit,
+      remaining: Math.max(0, effectiveLimit - next),
+      limit: effectiveLimit,
     };
   }
 

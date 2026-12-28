@@ -95,6 +95,7 @@ export interface UiStrings {
   clearAllChats: string;
   clearAllConfirm: string;
   privacyNote: string;
+  privacyDeviceNote: string;
   messagesCount: string;
   quickPrompts: string[];
   imagePrompts: string[];
@@ -258,6 +259,8 @@ const AR: UiStrings = {
   clearAllConfirm: 'هل أنت متأكد من حذف جميع المحادثات المحفوظة نهائياً؟',
   privacyNote:
     'محادثاتك وإعداداتك وذاكرتك محفوظة على جهازك بس (في تخزين المتصفح المحلي) ولا تُحفظ في حساب سحابي، ويمكنك تصديرها أو حذفها بالكامل في أي وقت.',
+  privacyDeviceNote:
+    'لتشغيل الخدمة وحمايتها، يُسجَّل على السيرفر معرّف عشوائي للجهاز (UUID) وآخر ظهور وحالة تثبيت التطبيق فقط، وممنوع تماماً تسجيل محتوى محادثاتك.',
   messagesCount: 'رسالة',
   quickPrompts: [
     'اشرح لي نظرية النسبية بأسلوب مبسط مع مثال',
@@ -431,6 +434,8 @@ const EN: UiStrings = {
   clearAllConfirm: 'Are you sure you want to permanently delete all saved conversations?',
   privacyNote:
     'Your conversations, settings, and memory are stored locally on your device only (in browser storage) and are not saved to a cloud account. You can export or delete them anytime.',
+  privacyDeviceNote:
+    'To operate and protect the service, only a random device identifier (UUID), last active timestamp, and app install status are recorded on the server; your conversation content is never logged.',
   messagesCount: 'messages',
   quickPrompts: [
     'Explain quantum computing simply with an everyday analogy',

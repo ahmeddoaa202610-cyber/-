@@ -878,6 +878,12 @@ export function SettingsModal({
             </div>
 
             <p className="text-xs leading-5 text-zinc-600 dark:text-zinc-400">{strings.privacyNote}</p>
+            <p
+              data-testid="settings-privacy-device-note"
+              className="rounded-xl border border-zinc-200 bg-zinc-50/70 px-3.5 py-2.5 text-xs leading-5 text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300"
+            >
+              {strings.privacyDeviceNote}
+            </p>
 
             <button
               type="button"
