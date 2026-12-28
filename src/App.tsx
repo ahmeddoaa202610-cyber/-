@@ -67,10 +67,12 @@ import { MessageItem, type SpeechStatus } from './components/MessageItem';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
+import { MetaConnectModal } from './components/MetaConnectModal';
 import { Sidebar } from './components/Sidebar';
 import { VoiceModeOverlay } from './components/VoiceModeOverlay';
 import { TopAudioPlayerBar } from './components/TopAudioPlayerBar';
 import { YouTubePlayerCard, type YouTubeTrackItem } from './components/YouTubePlayerCard';
+import { loadSavedMetaConnections, saveMetaConnections, type MetaAccountConnection, type MetaProviderId } from './utils/metaIntegration';
 import { estimateSpeechDurationSeconds } from './utils/audioPlayerState';
 
 const CONVERSATIONS_STORAGE_KEY = 'aan_ai_conversations_v1';
@@ -168,11 +170,24 @@ export default function App() {
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [metaConnectModalOpen, setMetaConnectModalOpen] = useState(false);
+  const [metaConnections, setMetaConnections] = useState<Record<MetaProviderId, MetaAccountConnection>>(loadSavedMetaConnections);
   const [voiceCallActive, setVoiceCallActive] = useState(false);
   const [voiceModeVisible, setVoiceModeVisible] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [globalAnnouncement, setGlobalAnnouncement] = useState<string>('');
   const [dismissedAnnouncement, setDismissedAnnouncement] = useState<string | null>(null);
+
+  const handleUpdateMetaConnection = (providerId: MetaProviderId, patch: Partial<MetaAccountConnection>) => {
+    setMetaConnections((prev) => {
+      const next = {
+        ...prev,
+        [providerId]: { ...prev[providerId], ...patch },
+      };
+      saveMetaConnections(next);
+      return next;
+    });
+  };
 
   // Voice & Speech state
   const [isRecording, setIsRecording] = useState(false);
@@ -2834,7 +2849,20 @@ export default function App() {
         onStopPreviewVoice={stopVoicePreview}
         previewingVoiceId={previewingVoiceId}
         voiceSelectionError={voiceSelectionError}
+        onOpenMetaConnect={() => {
+          setSettingsOpen(false);
+          setMetaConnectModalOpen(true);
+        }}
         strings={strings}
+      />
+
+      {/* Meta Social Accounts Integration Modal */}
+      <MetaConnectModal
+        isOpen={metaConnectModalOpen}
+        onClose={() => setMetaConnectModalOpen(false)}
+        language={settings.language}
+        connections={metaConnections}
+        onUpdateConnection={handleUpdateMetaConnection}
       />
 
       {/* Single Persistent YouTube Player Card (works smoothly across Chat & Voice Mode without reloading IFrame) */}

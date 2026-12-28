@@ -8,9 +8,11 @@ import {
   Camera,
   Check,
   ChevronDown,
+  ChevronLeft,
   Download,
   Globe,
   HelpCircle,
+  Infinity,
   Lock,
   MessageSquareText,
   Moon,
@@ -57,6 +59,7 @@ interface SettingsModalProps {
   onStopPreviewVoice?: () => void;
   previewingVoiceId?: VoicePresetId | null;
   voiceSelectionError?: string | null;
+  onOpenMetaConnect?: () => void;
   strings: UiStrings;
 }
 
@@ -90,6 +93,7 @@ export function SettingsModal({
   onStopPreviewVoice,
   previewingVoiceId = null,
   voiceSelectionError = null,
+  onOpenMetaConnect,
   strings,
 }: SettingsModalProps) {
   const [activeSection, setActiveSection] = useState<SectionId>('account');
@@ -747,6 +751,30 @@ export function SettingsModal({
                   {settings.autoSpeak ? (isRtl ? 'مفعّل' : 'ON') : isRtl ? 'متوقف' : 'OFF'}
                 </button>
               </div>
+            </div>
+          </section>
+
+          {/* Meta Connect Card */}
+          <section
+            data-testid="settings-section-meta-connect"
+            className="rounded-2xl border border-[#FF7900]/40 bg-gradient-to-l from-[#1f1004] via-[#140b03] to-[#0d0702] p-5 shadow-lg space-y-3 cursor-pointer transition-transform hover:scale-[1.01]"
+            onClick={onOpenMetaConnect}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3.5">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#FF7900] text-white shadow-md">
+                  <Infinity className="h-6 w-6" />
+                </div>
+                <div>
+                  <h3 className="text-base sm:text-lg font-extrabold text-white">
+                    {isRtl ? 'ربط حسابات التواصل' : 'Connect Social Accounts'}
+                  </h3>
+                  <p className="text-xs text-orange-200/80">
+                    {isRtl ? 'واتساب - واتساب للأعمال - ماسنجر' : 'WhatsApp - WhatsApp Business - Messenger'}
+                  </p>
+                </div>
+              </div>
+              <ChevronLeft className={`h-5 w-5 text-[#FF7900] ${isRtl ? 'rotate-0' : 'rotate-180'}`} />
             </div>
           </section>
 
