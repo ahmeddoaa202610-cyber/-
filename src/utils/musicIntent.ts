@@ -34,10 +34,10 @@ const PAUSE_EXPLICIT_RE =
   /^(?:وقف\s+(?:الاغنية|الاغنيه|المهرجان|الموسيقي|المزيكا)|اقفل\s+(?:الاغنية|الاغنيه|المهرجان|المزيكا)|stop\s+(?:music|song|track)|pause\s+(?:music|song|track))$/;
 
 const NON_MUSIC_PLAY_AR_RE =
-  /^(?:دماغك|عقلك|فكر\s+بعمق|المايك|الميكروفون|الصوت|الكاميرا|الإشعارات|الاشعارات|الوضع|الكود|السيرفر|البرنامج|التطبيق|الجهاز|النور)/;
+  /^(?:دماغك|عقلك|فكر\s+بعمق|المايك|الميكروفون|الصوت|الكاميرا|الإشعارات|الاشعارات|الوضع|الكود|السيرفر|البرنامج|التطبيق|الجهاز|النور|(?:ال)?فيديو(?:هات)?|مقطع\s+فيديو|كليب\s+فيديو)(?=$|\s)/;
 
 const NON_MUSIC_PLAY_EN_RE =
-  /^(?:a\s+game|games|chess|football|soccer|basketball|cards|poker|tennis|role|pretend|dumb|hard|around|it\s+cool|with\s+me)\b/i;
+  /^(?:a\s+game|games|chess|football|soccer|basketball|cards|poker|tennis|role|pretend|dumb|hard|around|it\s+cool|with\s+me|videos?|clips?)\b/i;
 
 const EXPLICIT_AR_MUSIC_RE =
   /^(?:من\s+فضلك\s+|لو\s+سمحت\s+|ممكن\s+|عايز\s+اسمع\s+|عاوز\s+اسمع\s+)?(?:شغل|شغلي|شغللي|سمعني|سمعنا|اسمع|هات|هاتلي)\s+(?:لي\s+|لنا\s+)?(اغنية|اغنيه|مهرجان|تراك|موسيقي|مزيكا|انشودة|سورة|تلاوة|كليب)\s+(.+)$/;
@@ -46,7 +46,7 @@ const BARE_AR_PLAY_RE =
   /^(?:ممكن\s+|لو\s+سمحت\s+)?(?:شغل|شغلي|شغللي|سمعني|سمعنا)\s+(?:لي\s+)?(.+)$/;
 
 const EXPLICIT_EN_PLAY_RE =
-  /^(?:please\s+)?(?:play|put\s+on)\s+(?:the\s+|a\s+)?(?:(song|track|music|mahragan|video)\s+)?(.+)$/i;
+  /^(?:please\s+)?(?:play|put\s+on)\s+(?:the\s+|a\s+)?(?:(song|track|music|mahragan)\s+)?(.+)$/i;
 
 const KEEP_CATEGORY_PREFIXES = new Set(['مهرجان', 'موسيقي', 'مزيكا', 'انشودة', 'سورة', 'تلاوة']);
 

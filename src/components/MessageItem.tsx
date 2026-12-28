@@ -21,6 +21,7 @@ import type { ChatMessage } from '../types';
 import { formatFileSize, stripMarkdownForSpeech } from '../utils/chatLogic';
 import type { UiStrings } from '../utils/i18n';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { ChatVideoCard } from './ChatVideoCard';
 
 export type SpeechStatus = 'idle' | 'loading' | 'playing' | 'paused';
 
@@ -304,6 +305,14 @@ export const MessageItem = memo(function MessageItem({
               </div>
             ) : null}
           </div>
+        ) : message.type === 'video' ? (
+          <ChatVideoCard
+            query={message.videoQuery}
+            videos={message.videoResults}
+            searchLinks={message.videoSearchLinks}
+            isStreaming={message.isStreaming}
+            language={strings.back === 'رجوع' ? 'ar' : 'en'}
+          />
         ) : (
           /* Standard text / streaming Markdown message plain text without box or avatar */
           <div className="text-[15px] leading-7 text-zinc-100 break-words">

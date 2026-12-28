@@ -151,6 +151,7 @@ export async function searchEmbeddableYouTubeTracks(options: {
   query: string;
   language?: 'ar' | 'en';
   maxResults?: number;
+  safeSearch?: 'strict' | 'moderate';
   apiKey?: string;
   fetchImpl?: typeof fetch;
 }): Promise<YouTubeSearchResult> {
@@ -177,12 +178,13 @@ export async function searchEmbeddableYouTubeTracks(options: {
 
   const fetchFn = options.fetchImpl ?? fetch;
   const maxResults = Math.min(15, Math.max(1, options.maxResults ?? 10));
+  const safeSearchMode: 'strict' | 'moderate' = options.safeSearch === 'strict' ? 'strict' : 'moderate';
 
   const searchUrl = new URL('https://www.googleapis.com/youtube/v3/search');
   searchUrl.searchParams.set('part', 'snippet');
   searchUrl.searchParams.set('type', 'video');
   searchUrl.searchParams.set('videoEmbeddable', 'true');
-  searchUrl.searchParams.set('safeSearch', 'moderate');
+  searchUrl.searchParams.set('safeSearch', safeSearchMode);
   searchUrl.searchParams.set('maxResults', String(maxResults));
   searchUrl.searchParams.set('q', cleanQuery);
   searchUrl.searchParams.set('key', apiKey);

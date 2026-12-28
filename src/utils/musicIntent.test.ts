@@ -44,8 +44,11 @@ test('parseMusicCommand handles pause and next commands only appropriately', () 
   assert.deepEqual(parseMusicCommand('وقف الأغنية', { hasActiveTrack: false }), { type: 'pause' });
 });
 
-test('parseMusicCommand ignores non-music commands and image prompts', () => {
+test('parseMusicCommand ignores non-music commands, video requests, and image prompts', () => {
   assert.deepEqual(parseMusicCommand('اعمل صورة مدينة مستقبلية'), { type: 'none' });
+  assert.deepEqual(parseMusicCommand('شغّل فيديو أهداف صلاح'), { type: 'none' });
+  assert.deepEqual(parseMusicCommand('هات فيديو طريقة عمل البيتزا'), { type: 'none' });
+  assert.deepEqual(parseMusicCommand('play video highlights'), { type: 'none' });
   assert.deepEqual(parseMusicCommand('شغل دماغك معايا شوية'), { type: 'none' });
   assert.deepEqual(parseMusicCommand('play chess with me'), { type: 'none' });
   assert.deepEqual(parseMusicCommand('كيف حالك اليوم؟'), { type: 'none' });

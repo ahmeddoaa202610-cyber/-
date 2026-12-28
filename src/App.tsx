@@ -21,6 +21,8 @@ import type {
   ComposerMode,
   Conversation,
   ImageAspectRatio,
+  VideoResultItem,
+  VideoSearchLinks,
 } from './types';
 import {
   DEFAULT_SETTINGS,
@@ -51,6 +53,7 @@ import {
   findLatestImageInMessages,
 } from './utils/imageIntent';
 import { parseMusicCommand } from './utils/musicIntent';
+import { parseVideoCommand } from './utils/videoIntent';
 import { AHMED_AVATAR_URL, BrandLogo, preloadCoreBrandAssets } from './components/BrandLogo';
 import { Composer } from './components/Composer';
 import { MessageItem, type SpeechStatus } from './components/MessageItem';
@@ -1263,6 +1266,12 @@ export default function App() {
       }
 
       if (mode === 'chat' && attachments.length === 0 && !editingImage) {
+        const videoCmd = parseVideoCommand(text);
+        if (videoCmd.type === 'search') {
+          await runVideoSearch(convId, videoCmd.query);
+          return;
+        }
+
         const musicCmd = parseMusicCommand(text, {
           hasActiveTrack: musicTracksRef.current.length > 0,
         });
@@ -1548,8 +1557,156 @@ export default function App() {
     setMusicDesiredPlayback('play');
   }, [stopChatMicCapture]);
 
+  const runVideoSearch = useCallback(
+    async (convId: string, query: string): Promise<boolean> => {
+      stopSpeech();
+      handleMusicPause();
+      setNotice(null);
+
+      const assistantMsgId = generateId();
+      const placeholder: ChatMessage = {
+        id: assistantMsgId,
+        role: 'assistant',
+        type: 'video',
+        content: query,
+        videoQuery: query,
+        createdAt: Date.now(),
+        isStreaming: true,
+      };
+      setConversations((prev) => addMessageToConversation(prev, convId, placeholder, false));
+      setIsBusy(true);
+
+      try {
+        const res = await fetch(getFullServerUrl('/api/video/search'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query, language: settings.language }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          videos?: VideoResultItem[];
+          searchLinks?: VideoSearchLinks;
+          error?: string;
+        };
+
+        if (!res.ok) {
+          const errMsg =
+            data?.error ||
+            (settings.language === 'ar'
+              ? 'تعذّر البحث عن الفيديو حالياً.'
+              : 'Could not search for video.');
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id !== convId
+                ? c
+                : {
+                    ...c,
+                    messages: c.messages.map((m) =>
+                      m.id === assistantMsgId
+                        ? {
+                            ...m,
+                            type: 'text',
+                            isStreaming: false,
+                            error: true,
+                            errorDetail: errMsg,
+                            content: errMsg,
+                            videoResults: undefined,
+                            videoSearchLinks: undefined,
+                          }
+                        : m
+                    ),
+                  }
+            )
+          );
+          return false;
+        }
+
+        const videos = Array.isArray(data.videos) ? data.videos : [];
+        const firstTitle = videos[0]?.title || query;
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id !== convId
+              ? c
+              : {
+                  ...c,
+                  messages: c.messages.map((m) =>
+                    m.id === assistantMsgId
+                      ? {
+                          ...m,
+                          type: 'video',
+                          isStreaming: false,
+                          videoQuery: query,
+                          videoResults: videos,
+                          videoSearchLinks: data.searchLinks,
+                          content: firstTitle,
+                        }
+                      : m
+                  ),
+                }
+          )
+        );
+        return true;
+      } catch (err) {
+        const errMsg =
+          err instanceof Error && err.message
+            ? err.message
+            : settings.language === 'ar'
+              ? 'تعذّر الاتصال بخدمة البحث عن الفيديو.'
+              : 'Failed to reach video search service.';
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id !== convId
+              ? c
+              : {
+                  ...c,
+                  messages: c.messages.map((m) =>
+                    m.id === assistantMsgId
+                      ? {
+                          ...m,
+                          type: 'text',
+                          isStreaming: false,
+                          error: true,
+                          errorDetail: errMsg,
+                          content: errMsg,
+                        }
+                      : m
+                  ),
+                }
+          )
+        );
+        return false;
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [handleMusicPause, settings.language, stopSpeech]
+  );
+
   const handleMusicCommandText = useCallback(
     async (text: string, source: 'voice' | 'typed' | 'chat'): Promise<boolean> => {
+      const videoCmd = parseVideoCommand(text);
+      if (videoCmd.type === 'search') {
+        const convId = ensureConversation();
+        setConversations((prev) =>
+          addMessageToConversation(
+            prev,
+            convId,
+            {
+              id: generateId(),
+              role: 'user',
+              type: 'text',
+              content: text,
+              createdAt: Date.now(),
+            },
+            true
+          )
+        );
+        if (source !== 'chat') {
+          setVoiceModeVisible(false);
+        }
+        await runVideoSearch(convId, videoCmd.query);
+        return true;
+      }
+
       const cmd = parseMusicCommand(text, {
         hasActiveTrack: musicTracksRef.current.length > 0,
       });
@@ -1599,7 +1756,15 @@ export default function App() {
       }
       return true;
     },
-    [handleMusicNext, handleMusicPause, handleSyncVoiceTurn, searchAndPlayYouTube, settings.language]
+    [
+      ensureConversation,
+      handleMusicNext,
+      handleMusicPause,
+      handleSyncVoiceTurn,
+      runVideoSearch,
+      searchAndPlayYouTube,
+      settings.language,
+    ]
   );
 
   handleSubmitRef.current = handleSubmit;

@@ -44,7 +44,8 @@ test('DailyImageQuotaStore enforces 5 images per user per UTC day and rolls back
   try {
     const store = new DailyImageQuotaStore(tmpFile, 5);
     const userKey = deriveUserQuotaKey('client_12345678', '127.0.0.1');
-    const day1 = new Date('2026-12-27T10:00:00Z');
+    const day1 = new Date();
+    day1.setUTCHours(10, 0, 0, 0);
 
     for (let i = 1; i <= 5; i += 1) {
       const slot = store.reserveSlot(userKey, day1);
@@ -66,7 +67,7 @@ test('DailyImageQuotaStore enforces 5 images per user per UTC day and rolls back
     assert.equal(reloaded.getStatus(userKey, day1).used, 4);
 
     // Next UTC day resets to 0 used
-    const day2 = new Date('2026-12-28T00:05:00Z');
+    const day2 = new Date(day1.getTime() + 24 * 60 * 60 * 1000);
     assert.equal(reloaded.getStatus(userKey, day2).used, 0);
     assert.equal(QUOTA_EXCEEDED_AR, 'حصة الصور خلصت النهارده');
   } finally {

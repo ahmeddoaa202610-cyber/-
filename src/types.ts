@@ -25,10 +25,25 @@ export interface Attachment {
   textContent?: string;
 }
 
+export interface VideoResultItem {
+  provider: 'youtube' | 'dailymotion';
+  videoId: string;
+  title: string;
+  channelTitle: string;
+  thumbnailUrl: string;
+  embedUrl: string;
+}
+
+export interface VideoSearchLinks {
+  tiktok: string;
+  facebook: string;
+  googleVideo: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
-  type: 'text' | 'image';
+  type: 'text' | 'image' | 'video';
   content: string;
   createdAt: number;
   attachments?: Attachment[];
@@ -36,6 +51,9 @@ export interface ChatMessage {
   imageMimeType?: string;
   imagePrompt?: string;
   aspectRatio?: ImageAspectRatio;
+  videoQuery?: string;
+  videoResults?: VideoResultItem[];
+  videoSearchLinks?: VideoSearchLinks;
   error?: boolean;
   errorDetail?: string;
   isStreaming?: boolean;

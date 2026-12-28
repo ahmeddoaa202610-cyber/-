@@ -40,6 +40,10 @@ import {
   searchEmbeddableYouTubeTracks,
   YouTubeSearchError,
 } from './server/youtubeSearch.ts';
+import {
+  searchSafeVideos,
+  VideoSearchError,
+} from './server/videoSearch.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -669,6 +673,44 @@ app.post('/api/youtube/search', async (req: Request, res: Response) => {
     res.status(502).json({
       error: err instanceof Error ? err.message : 'YouTube search error',
       code: 'YOUTUBE_API_ERROR',
+    });
+  }
+});
+
+// Safe video search endpoint (YouTube strict -> Dailymotion family_filter fallback + safe external search links)
+app.get('/api/video/search', async (req: Request, res: Response) => {
+  const q = typeof req.query?.q === 'string' ? req.query.q : typeof req.query?.query === 'string' ? req.query.query : '';
+  const lang: 'ar' | 'en' = req.query?.language === 'en' ? 'en' : 'ar';
+  try {
+    const result = await searchSafeVideos({ query: q, language: lang });
+    res.json(result);
+  } catch (err: unknown) {
+    if (err instanceof VideoSearchError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Video search error',
+      code: 'VIDEO_SEARCH_ERROR',
+    });
+  }
+});
+
+app.post('/api/video/search', async (req: Request, res: Response) => {
+  const body = (req.body ?? {}) as { query?: unknown; q?: unknown; language?: unknown };
+  const q = typeof body.query === 'string' ? body.query : typeof body.q === 'string' ? body.q : '';
+  const lang: 'ar' | 'en' = body.language === 'en' ? 'en' : 'ar';
+  try {
+    const result = await searchSafeVideos({ query: q, language: lang });
+    res.json(result);
+  } catch (err: unknown) {
+    if (err instanceof VideoSearchError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Video search error',
+      code: 'VIDEO_SEARCH_ERROR',
     });
   }
 });
