@@ -140,14 +140,16 @@ test('formatGeminiError hides raw JSON technical details on overload/error', () 
   assert.equal(formatted.message.includes('raw json'), false);
 });
 
-test('CORE_IDENTITY_INSTRUCTION and SYSTEM_INSTRUCTION encode creator profile, identity lock, natural Egyptian persona, and preserved app features', async () => {
+test('CORE_IDENTITY_INSTRUCTION and SYSTEM_INSTRUCTION encode creator profile, disallow alternate real names, include 2026 history, and preserve app features', async () => {
   const { CORE_IDENTITY_INSTRUCTION, SYSTEM_INSTRUCTION } = await import('./serverUtils.ts');
   assert.ok(CORE_IDENTITY_INSTRUCTION.includes('أحمد أبو النيل'));
-  assert.ok(CORE_IDENTITY_INSTRUCTION.includes('حسن محمد حسن محمد'));
   assert.ok(CORE_IDENTITY_INSTRUCTION.includes('18 سنة'));
-  assert.ok(CORE_IDENTITY_INSTRUCTION.includes('مساعد ذكاء اصطناعي'));
-  assert.ok(CORE_IDENTITY_INSTRUCTION.includes('لا تبدأ كل إجابة بكلمة "بص"'));
-  assert.ok(CORE_IDENTITY_INSTRUCTION.includes('لا تخترع أحداثاً أو معلومات'));
+  assert.ok(CORE_IDENTITY_INSTRUCTION.includes('2026'));
+  assert.ok(CORE_IDENTITY_INSTRUCTION.includes('شهرين وثلاثة أشهر'));
+  assert.ok(CORE_IDENTITY_INSTRUCTION.includes('تقديرية وليست سجلاً موثقاً'));
+  assert.ok(CORE_IDENTITY_INSTRUCTION.includes('التقدير الذكي'));
+  assert.equal(CORE_IDENTITY_INSTRUCTION.includes('حسن محمد'), false);
+  assert.equal(SYSTEM_INSTRUCTION.includes('حسن محمد'), false);
   assert.equal(CORE_IDENTITY_INSTRUCTION.includes('وطموحه وشغفه بالتكنولوجيا'), false);
 
   // Preserved existing app capabilities
