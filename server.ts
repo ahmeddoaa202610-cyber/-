@@ -36,6 +36,10 @@ import {
   QUOTA_EXCEEDED_EN,
   resolveDimensionsForAspectRatio,
 } from './server/cloudflareImage.ts';
+import {
+  searchEmbeddableYouTubeTracks,
+  YouTubeSearchError,
+} from './server/youtubeSearch.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -627,6 +631,44 @@ app.post('/api/tts', async (req: Request, res: Response) => {
       voiceUsed: DEFAULT_GEMINI_VOICE,
       voiceMode: 'prebuilt',
       provider: 'browser-fallback',
+    });
+  }
+});
+
+// YouTube Data API v3 embeddable track search endpoint (server-side YOUTUBE_API_KEY only)
+app.get('/api/youtube/search', async (req: Request, res: Response) => {
+  const q = typeof req.query?.q === 'string' ? req.query.q : typeof req.query?.query === 'string' ? req.query.query : '';
+  const lang: 'ar' | 'en' = req.query?.language === 'en' ? 'en' : 'ar';
+  try {
+    const result = await searchEmbeddableYouTubeTracks({ query: q, language: lang });
+    res.json(result);
+  } catch (err: unknown) {
+    if (err instanceof YouTubeSearchError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'YouTube search error',
+      code: 'YOUTUBE_API_ERROR',
+    });
+  }
+});
+
+app.post('/api/youtube/search', async (req: Request, res: Response) => {
+  const body = (req.body ?? {}) as { query?: unknown; q?: unknown; language?: unknown };
+  const q = typeof body.query === 'string' ? body.query : typeof body.q === 'string' ? body.q : '';
+  const lang: 'ar' | 'en' = body.language === 'en' ? 'en' : 'ar';
+  try {
+    const result = await searchEmbeddableYouTubeTracks({ query: q, language: lang });
+    res.json(result);
+  } catch (err: unknown) {
+    if (err instanceof YouTubeSearchError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'YouTube search error',
+      code: 'YOUTUBE_API_ERROR',
     });
   }
 });

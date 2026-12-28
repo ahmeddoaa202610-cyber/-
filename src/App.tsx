@@ -50,6 +50,7 @@ import {
   detectChatImageIntent,
   findLatestImageInMessages,
 } from './utils/imageIntent';
+import { parseMusicCommand } from './utils/musicIntent';
 import { AHMED_AVATAR_URL, BrandLogo, preloadCoreBrandAssets } from './components/BrandLogo';
 import { Composer } from './components/Composer';
 import { MessageItem, type SpeechStatus } from './components/MessageItem';
@@ -58,6 +59,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { VoiceModeOverlay } from './components/VoiceModeOverlay';
+import { YouTubePlayerCard, type YouTubeTrackItem } from './components/YouTubePlayerCard';
 
 const CONVERSATIONS_STORAGE_KEY = 'aan_ai_conversations_v1';
 const SETTINGS_STORAGE_KEY = 'aan_ai_settings_v1';
@@ -143,6 +145,14 @@ export default function App() {
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const [speechStatus, setSpeechStatus] = useState<SpeechStatus>('idle');
 
+  // YouTube Music Player state (shared seamlessly across Chat & Voice Mode)
+  const [musicTracks, setMusicTracks] = useState<YouTubeTrackItem[]>([]);
+  const [musicTrackIndex, setMusicTrackIndex] = useState(0);
+  const [musicIsLoading, setMusicIsLoading] = useState(false);
+  const [musicDesiredPlayback, setMusicDesiredPlayback] = useState<'play' | 'pause'>('play');
+  const [musicIsPlaying, setMusicIsPlaying] = useState(false);
+  const [musicTalkMode, setMusicTalkMode] = useState(false);
+
   const abortControllerRef = useRef<AbortController | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -155,8 +165,21 @@ export default function App() {
   const scrollRafRef = useRef<number | null>(null);
   const prevMsgCountRef = useRef(0);
   const baseDictationRef = useRef('');
+  const musicTalkCaptureActiveRef = useRef(false);
+  const musicTracksRef = useRef<YouTubeTrackItem[]>([]);
+  const musicTrackIndexRef = useRef(0);
+  const musicIsPlayingRef = useRef(false);
+  const musicTalkModeRef = useRef(false);
+  const handleSubmitRef = useRef<(overridePrompt?: string) => Promise<void>>(async () => {});
+  const handleMusicCommandTextRef = useRef<
+    (text: string, source: 'voice' | 'typed' | 'chat') => Promise<boolean>
+  >(async () => false);
 
   speechStatusRef.current = speechStatus;
+  musicTracksRef.current = musicTracks;
+  musicTrackIndexRef.current = musicTrackIndex;
+  musicIsPlayingRef.current = musicIsPlaying;
+  musicTalkModeRef.current = musicTalkMode;
 
   const strings = useMemo(() => getStrings(settings.language), [settings.language]);
 
@@ -645,9 +668,22 @@ export default function App() {
             }
             const transcript = String(sttData.transcript || '').trim();
             if (transcript) {
-              setInput((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+              if (musicTalkCaptureActiveRef.current) {
+                musicTalkCaptureActiveRef.current = false;
+                setMusicTalkMode(false);
+                const handled = await handleMusicCommandTextRef.current(transcript, 'voice');
+                if (!handled) {
+                  await handleSubmitRef.current(transcript);
+                }
+              } else {
+                setInput((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+              }
+            } else if (musicTalkCaptureActiveRef.current) {
+              musicTalkCaptureActiveRef.current = false;
+              setMusicTalkMode(false);
             }
           } catch {
+            musicTalkCaptureActiveRef.current = false;
             showNotice(
               settings.language === 'ar'
                 ? 'تعذّر إرسال التسجيل الصوتي لتحويله إلى نص.'
@@ -706,11 +742,14 @@ export default function App() {
         if (finalText) {
           baseDictationRef.current += `${finalText} `;
         }
-        setInput(`${baseDictationRef.current}${interim}`.trimStart());
+        if (!musicTalkCaptureActiveRef.current) {
+          setInput(`${baseDictationRef.current}${interim}`.trimStart());
+        }
       };
 
       rec.onerror = (e) => {
         setIsRecording(false);
+        musicTalkCaptureActiveRef.current = false;
         if (e?.error === 'not-allowed') {
           showNotice(
             settings.language === 'ar'
@@ -721,6 +760,19 @@ export default function App() {
       };
       rec.onend = () => {
         setIsRecording(false);
+        if (musicTalkCaptureActiveRef.current) {
+          const spoken = baseDictationRef.current.trim();
+          baseDictationRef.current = '';
+          musicTalkCaptureActiveRef.current = false;
+          setMusicTalkMode(false);
+          if (spoken) {
+            void handleMusicCommandTextRef.current(spoken, 'voice').then((handled) => {
+              if (!handled) {
+                void handleSubmitRef.current(spoken);
+              }
+            });
+          }
+        }
       };
 
       recognitionRef.current = rec;
@@ -728,6 +780,7 @@ export default function App() {
       rec.start();
     } catch {
       setIsRecording(false);
+      musicTalkCaptureActiveRef.current = false;
       showNotice(strings.micUnsupported);
     }
   }, [input, isRecording, settings.language, showNotice, stopSpeech, strings.micUnsupported]);
@@ -1209,6 +1262,61 @@ export default function App() {
         return;
       }
 
+      if (mode === 'chat' && attachments.length === 0 && !editingImage) {
+        const musicCmd = parseMusicCommand(text, {
+          hasActiveTrack: musicTracksRef.current.length > 0,
+        });
+        if (musicCmd.type === 'pause') {
+          handleMusicPause();
+          setConversations((prev) =>
+            addMessageToConversation(
+              prev,
+              convId,
+              {
+                id: generateId(),
+                role: 'assistant',
+                type: 'text',
+                content:
+                  settings.language === 'ar'
+                    ? 'تم إيقاف التشغيل مؤقتاً.'
+                    : 'Playback paused.',
+                createdAt: Date.now(),
+              },
+              false
+            )
+          );
+          return;
+        }
+        if (musicCmd.type === 'next') {
+          const moved = handleMusicNext();
+          setConversations((prev) =>
+            addMessageToConversation(
+              prev,
+              convId,
+              {
+                id: generateId(),
+                role: 'assistant',
+                type: 'text',
+                content: moved
+                  ? settings.language === 'ar'
+                    ? 'تم الانتقال للمقطع التالي.'
+                    : 'Skipped to the next track.'
+                  : settings.language === 'ar'
+                    ? 'لا توجد مقاطع إضافية في القائمة الحالية.'
+                    : 'No additional tracks in the current queue.',
+                createdAt: Date.now(),
+              },
+              false
+            )
+          );
+          return;
+        }
+        if (musicCmd.type === 'play') {
+          await searchAndPlayYouTube(musicCmd.query, true, convId);
+          return;
+        }
+      }
+
       const assistantMsgId = generateId();
       const assistantPlaceholder: ChatMessage = {
         id: assistantMsgId,
@@ -1282,6 +1390,247 @@ export default function App() {
     },
     [ensureConversation, settings.memoryEnabled]
   );
+
+  const stopChatMicCapture = useCallback(() => {
+    musicTalkCaptureActiveRef.current = false;
+    recognitionRef.current?.stop();
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+    setIsRecording(false);
+  }, []);
+
+  const searchAndPlayYouTube = useCallback(
+    async (query: string, writeToChat: boolean, convIdOverride?: string): Promise<boolean> => {
+      stopSpeech();
+      stopChatMicCapture();
+      setNotice(null);
+      setMusicIsLoading(true);
+      setMusicTalkMode(false);
+      setMusicDesiredPlayback('play');
+
+      const targetConvId = writeToChat ? convIdOverride || ensureConversation() : null;
+
+      try {
+        const res = await fetch(getFullServerUrl('/api/youtube/search'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query, language: settings.language }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          tracks?: YouTubeTrackItem[];
+          error?: string;
+        };
+
+        if (!res.ok || !Array.isArray(data.tracks) || data.tracks.length === 0) {
+          const errMsg =
+            data?.error ||
+            (settings.language === 'ar'
+              ? 'تعذّر العثور على مقطع يوتيوب قابل للتشغيل.'
+              : 'Could not find an embeddable YouTube video.');
+          showNotice(errMsg);
+          if (targetConvId) {
+            setConversations((prev) =>
+              addMessageToConversation(
+                prev,
+                targetConvId,
+                {
+                  id: generateId(),
+                  role: 'assistant',
+                  type: 'text',
+                  content: errMsg,
+                  error: true,
+                  errorDetail: errMsg,
+                  createdAt: Date.now(),
+                },
+                false
+              )
+            );
+          }
+          return false;
+        }
+
+        setMusicTracks(data.tracks);
+        setMusicTrackIndex(0);
+        setMusicDesiredPlayback('play');
+
+        if (targetConvId) {
+          const firstTrack = data.tracks[0];
+          setConversations((prev) =>
+            addMessageToConversation(
+              prev,
+              targetConvId,
+              {
+                id: generateId(),
+                role: 'assistant',
+                type: 'text',
+                content:
+                  settings.language === 'ar'
+                    ? `جاري تشغيل: ${firstTrack.title}`
+                    : `Now playing: ${firstTrack.title}`,
+                createdAt: Date.now(),
+              },
+              false
+            )
+          );
+        }
+        return true;
+      } catch (err) {
+        const errMsg =
+          err instanceof Error && err.message
+            ? err.message
+            : settings.language === 'ar'
+              ? 'تعذّر الاتصال بخدمة البحث في يوتيوب.'
+              : 'Failed to reach YouTube search service.';
+        showNotice(errMsg);
+        return false;
+      } finally {
+        setMusicIsLoading(false);
+      }
+    },
+    [ensureConversation, settings.language, showNotice, stopChatMicCapture, stopSpeech]
+  );
+
+  const handleMusicPause = useCallback(() => {
+    setMusicDesiredPlayback('pause');
+    setMusicTalkMode(false);
+    musicTalkCaptureActiveRef.current = false;
+  }, []);
+
+  const handleMusicPlay = useCallback(() => {
+    stopSpeech();
+    if (!musicTalkModeRef.current) {
+      stopChatMicCapture();
+    }
+    setMusicDesiredPlayback('play');
+  }, [stopChatMicCapture, stopSpeech]);
+
+  const handleMusicNext = useCallback((): boolean => {
+    const list = musicTracksRef.current;
+    const currentIdx = musicTrackIndexRef.current;
+    if (list.length === 0 || currentIdx + 1 >= list.length) {
+      return false;
+    }
+    stopSpeech();
+    stopChatMicCapture();
+    setMusicTalkMode(false);
+    setMusicTrackIndex(currentIdx + 1);
+    setMusicDesiredPlayback('play');
+    return true;
+  }, [stopChatMicCapture, stopSpeech]);
+
+  const handleMusicTrackError = useCallback(() => {
+    const list = musicTracksRef.current;
+    const currentIdx = musicTrackIndexRef.current;
+    if (currentIdx + 1 < list.length) {
+      setMusicTrackIndex(currentIdx + 1);
+      setMusicDesiredPlayback('play');
+    } else {
+      setMusicIsPlaying(false);
+      showNotice(
+        settings.language === 'ar'
+          ? 'تعذّر تشغيل هذا المقطع داخل المشغّل.'
+          : 'This track could not be embedded cleanly.'
+      );
+    }
+  }, [settings.language, showNotice]);
+
+  const handleMusicClose = useCallback(() => {
+    stopChatMicCapture();
+    setMusicTracks([]);
+    setMusicTrackIndex(0);
+    setMusicIsPlaying(false);
+    setMusicTalkMode(false);
+    setMusicDesiredPlayback('play');
+  }, [stopChatMicCapture]);
+
+  const handleMusicCommandText = useCallback(
+    async (text: string, source: 'voice' | 'typed' | 'chat'): Promise<boolean> => {
+      const cmd = parseMusicCommand(text, {
+        hasActiveTrack: musicTracksRef.current.length > 0,
+      });
+      if (cmd.type === 'none') return false;
+
+      if (cmd.type === 'pause') {
+        handleMusicPause();
+        if (source !== 'chat') {
+          handleSyncVoiceTurn(
+            text,
+            settings.language === 'ar' ? 'تم إيقاف التشغيل.' : 'Playback paused.'
+          );
+        }
+        return true;
+      }
+
+      if (cmd.type === 'next') {
+        const moved = handleMusicNext();
+        if (source !== 'chat') {
+          handleSyncVoiceTurn(
+            text,
+            moved
+              ? settings.language === 'ar'
+                ? 'تم الانتقال للمقطع التالي.'
+                : 'Playing next track.'
+              : settings.language === 'ar'
+                ? 'دي آخر أغنية في القائمة الحالية.'
+                : 'No more tracks in this queue.'
+          );
+        }
+        return true;
+      }
+
+      const ok = await searchAndPlayYouTube(cmd.query, false);
+      if (source !== 'chat') {
+        const current = musicTracksRef.current[0];
+        handleSyncVoiceTurn(
+          text,
+          ok && current
+            ? settings.language === 'ar'
+              ? `جاري تشغيل: ${current.title}`
+              : `Now playing: ${current.title}`
+            : settings.language === 'ar'
+              ? 'تعذّر تشغيل الأغنية المطلوبة.'
+              : 'Could not play requested track.'
+        );
+      }
+      return true;
+    },
+    [handleMusicNext, handleMusicPause, handleSyncVoiceTurn, searchAndPlayYouTube, settings.language]
+  );
+
+  handleSubmitRef.current = handleSubmit;
+  handleMusicCommandTextRef.current = handleMusicCommandText;
+
+  const handleToggleMusicTalkMode = useCallback(() => {
+    const nextTalk = !musicTalkModeRef.current;
+    setMusicTalkMode(nextTalk);
+
+    if (!voiceCallActive) {
+      if (nextTalk) {
+        musicTalkCaptureActiveRef.current = true;
+        if (!isRecording) {
+          void toggleRecording();
+        }
+      } else {
+        if (isRecording) {
+          void toggleRecording();
+        } else {
+          musicTalkCaptureActiveRef.current = false;
+        }
+      }
+    }
+  }, [isRecording, toggleRecording, voiceCallActive]);
+
+  // Stop chat dictation automatically when YouTube song starts playing and Talk mode is off
+  useEffect(() => {
+    if (musicIsPlaying && !musicTalkMode && isRecording && !musicTalkCaptureActiveRef.current) {
+      stopChatMicCapture();
+    }
+  }, [isRecording, musicIsPlaying, musicTalkMode, stopChatMicCapture]);
 
   const handleRetryLast = useCallback(async () => {
     if (!activeConversation || isBusy) return;
@@ -1723,7 +2072,13 @@ export default function App() {
         {/* Main Viewport */}
         {isEmpty ? (
           <>
-            <main className="relative z-10 flex-1 overflow-y-auto px-4 py-8">
+            <main
+              className={`relative z-10 flex-1 overflow-y-auto px-4 py-8 ${
+                (musicTracks.length > 0 || musicIsLoading) && !(voiceCallActive && voiceModeVisible)
+                  ? 'pt-64 sm:pt-72'
+                  : ''
+              }`}
+            >
               <div className="mx-auto flex w-full max-w-3xl flex-col items-center justify-center text-center min-h-full">
                 <h2 className="text-balance text-2xl font-bold tracking-tight text-white drop-shadow-sm sm:text-3xl">
                   {strings.welcomeTitle}
@@ -1778,7 +2133,11 @@ export default function App() {
             <main
               ref={scrollContainerRef}
               onScroll={handleChatScroll}
-              className="chat-scroll-region relative z-10 flex-1 overflow-y-auto"
+              className={`chat-scroll-region relative z-10 flex-1 overflow-y-auto ${
+                (musicTracks.length > 0 || musicIsLoading) && !(voiceCallActive && voiceModeVisible)
+                  ? 'pt-64 sm:pt-72'
+                  : ''
+              }`}
             >
               <div className="mx-auto w-full max-w-3xl py-4">
                 {activeConversation.messages.map((msg) => (
@@ -1921,6 +2280,39 @@ export default function App() {
         strings={strings}
       />
 
+      {/* Single Persistent YouTube Player Card (works smoothly across Chat & Voice Mode without reloading IFrame) */}
+      {(musicTracks.length > 0 || musicIsLoading) && (
+        <div
+          className={`fixed top-16 left-1/2 -translate-x-1/2 ${
+            voiceCallActive && voiceModeVisible
+              ? 'z-[60] w-[min(94vw,430px)]'
+              : 'z-20 w-[min(94vw,560px)]'
+          }`}
+        >
+          <YouTubePlayerCard
+            track={musicTracks[musicTrackIndex] ?? null}
+            trackIndex={musicTrackIndex}
+            totalTracks={musicTracks.length}
+            isLoadingSearch={musicIsLoading}
+            desiredPlayback={musicDesiredPlayback}
+            isPlaying={musicIsPlaying}
+            talkModeActive={musicTalkMode}
+            desiredVolume={musicTalkMode ? 15 : 100}
+            language={settings.language}
+            isOverlayDocked={false}
+            onPlayingStateChange={setMusicIsPlaying}
+            onRequestPlay={handleMusicPlay}
+            onRequestPause={handleMusicPause}
+            onToggleTalkMode={handleToggleMusicTalkMode}
+            onNextTrack={() => {
+              handleMusicNext();
+            }}
+            onTrackError={handleMusicTrackError}
+            onClose={handleMusicClose}
+          />
+        </div>
+      )}
+
       {/* Voice Mode using standard Gemini AI voice with first-tap audio unlock & lip-sync portrait */}
       <VoiceModeOverlay
         isActive={voiceCallActive}
@@ -1942,6 +2334,11 @@ export default function App() {
         memoryContext={memoryContext}
         history={activeConversation?.messages ?? []}
         sharedAudioElRef={audioElRef}
+        musicActive={musicTracks.length > 0}
+        musicIsPlaying={musicIsPlaying}
+        musicTalkMode={musicTalkMode}
+        onMusicCommandText={(text, source) => handleMusicCommandText(text, source)}
+        onToggleMusicTalkMode={handleToggleMusicTalkMode}
       />
 
       <OfflineIndicator language={settings.language} />

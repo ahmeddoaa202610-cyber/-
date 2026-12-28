@@ -67,6 +67,16 @@ interface VoiceModeOverlayProps {
   history: ChatMessage[];
   /** Audio element unlocked synchronously on the first tap opening Voice Mode */
   sharedAudioElRef: MutableRefObject<HTMLAudioElement | null>;
+  /** Whether a YouTube music player card is currently open */
+  musicActive?: boolean;
+  /** Whether YouTube music is currently playing */
+  musicIsPlaying?: boolean;
+  /** Whether user tapped "اتكلم" to duck music and listen */
+  musicTalkMode?: boolean;
+  /** Handle spoken/typed music commands ("شغّل أغنية...", "وقف", "اللي بعده"); returns true if handled */
+  onMusicCommandText?: (text: string, source: 'voice' | 'typed') => Promise<boolean> | boolean;
+  /** Toggle "اتكلم" duck-and-listen mode from Voice Mode */
+  onToggleMusicTalkMode?: () => void;
 }
 
 const MAX_SILENT_WS_RETRIES = 3;
@@ -86,6 +96,11 @@ export function VoiceModeOverlay({
   memoryContext = '',
   history,
   sharedAudioElRef,
+  musicActive = false,
+  musicIsPlaying = false,
+  musicTalkMode = false,
+  onMusicCommandText,
+  onToggleMusicTalkMode,
 }: VoiceModeOverlayProps) {
   const [status, setStatus] = useState<LiveStatus>('connecting');
   const [transportMode, setTransportMode] = useState<TransportMode>('live-ws');
@@ -145,18 +160,56 @@ export function VoiceModeOverlay({
 
   // Status & settings refs for callbacks
   const micMutedRef = useRef(false);
+  const musicAutoMuted = Boolean(musicIsPlaying && !musicTalkMode);
+  const effectiveMicMuted = isMicMuted || musicAutoMuted;
+  const effectiveMicMutedRef = useRef(false);
   const speakerMutedRef = useRef(false);
   const statusRef = useRef<LiveStatus>('connecting');
   const historyRef = useRef<ChatMessage[]>(history);
   const onSyncVoiceTurnRef = useRef(onSyncVoiceTurn);
+  const musicActiveRef = useRef(musicActive);
+  const musicIsPlayingRef = useRef(musicIsPlaying);
+  const musicTalkModeRef = useRef(musicTalkMode);
+  const onMusicCommandTextRef = useRef(onMusicCommandText);
+  const onToggleMusicTalkModeRef = useRef(onToggleMusicTalkMode);
+  const musicCommandConsumedTurnRef = useRef(false);
+  const wsMusicDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pulseRafRef = useRef<number | null>(null);
 
   historyRef.current = history;
   onSyncVoiceTurnRef.current = onSyncVoiceTurn;
+  musicActiveRef.current = musicActive;
+  musicIsPlayingRef.current = musicIsPlaying;
+  musicTalkModeRef.current = musicTalkMode;
+  onMusicCommandTextRef.current = onMusicCommandText;
+  onToggleMusicTalkModeRef.current = onToggleMusicTalkMode;
+  effectiveMicMutedRef.current = effectiveMicMuted;
 
   useEffect(() => {
     micMutedRef.current = isMicMuted;
   }, [isMicMuted]);
+
+  useEffect(() => {
+    if (!isActive) return;
+    if (musicAutoMuted) {
+      userSpeakingRef.current = false;
+      fallbackPcmChunksRef.current = [];
+      if (statusRef.current !== 'connecting' && statusRef.current !== 'speaking') {
+        setStatus('muted');
+        setLevel(0);
+      }
+    } else if (musicTalkMode) {
+      // "اتكلم" activated: make sure mic is ready to listen immediately
+      if (isMicMuted) {
+        setIsMicMuted(false);
+      }
+      if (statusRef.current === 'muted') {
+        setStatus('listening');
+      }
+    } else if (statusRef.current === 'muted' && !isMicMuted) {
+      setStatus('listening');
+    }
+  }, [isActive, isMicMuted, musicAutoMuted, musicTalkMode]);
 
   useEffect(() => {
     speakerMutedRef.current = isSpeakerMuted;
@@ -447,6 +500,18 @@ export function VoiceModeOverlay({
         }
 
         if (data.userTranscript) setUserTranscript(data.userTranscript);
+
+        // Intercept music voice commands ("شغّل أغنية...", "وقف", "اللي بعده") before speaking assistant TTS
+        if (data.userTranscript && onMusicCommandTextRef.current) {
+          const handledMusic = await onMusicCommandTextRef.current(data.userTranscript, 'voice');
+          if (handledMusic) {
+            setAssistantTranscript('');
+            setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
+            setLevel(0);
+            return;
+          }
+        }
+
         if (data.assistantText) setAssistantTranscript(data.assistantText);
         if (data.userTranscript && data.assistantText) {
           onSyncVoiceTurnRef.current(data.userTranscript, data.assistantText);
@@ -456,7 +521,7 @@ export function VoiceModeOverlay({
           const errMsg = data.error || `HTTP ${res.status}`;
           lastServerErrorRef.current = errMsg;
           setNoticeMessage(errMsg);
-          setStatus(micMutedRef.current ? 'muted' : 'listening');
+          setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
           setLevel(0);
           return;
         }
@@ -725,6 +790,11 @@ export function VoiceModeOverlay({
       mediaStreamRef.current = null;
     }
 
+    if (wsMusicDebounceTimerRef.current) {
+      clearTimeout(wsMusicDebounceTimerRef.current);
+      wsMusicDebounceTimerRef.current = null;
+    }
+    musicCommandConsumedTurnRef.current = false;
     userSpeakingRef.current = false;
     lastVoiceAtRef.current = 0;
     fallbackPcmChunksRef.current = [];
@@ -904,29 +974,76 @@ export function VoiceModeOverlay({
             clearWatchdog();
           } else if (data.type === 'input_transcript') {
             const text = data.text || '';
+            musicCommandConsumedTurnRef.current = false;
             currentUserTurnRef.current += text;
             setUserTranscript(currentUserTurnRef.current);
             setStatus('thinking');
             armWatchdog('input_transcript received');
+
+            if (wsMusicDebounceTimerRef.current) {
+              clearTimeout(wsMusicDebounceTimerRef.current);
+            }
+            const candidateTranscript = currentUserTurnRef.current.trim();
+            if (candidateTranscript && onMusicCommandTextRef.current) {
+              wsMusicDebounceTimerRef.current = setTimeout(async () => {
+                if (isCancelled || musicCommandConsumedTurnRef.current) return;
+                const latest = currentUserTurnRef.current.trim();
+                if (!latest || !onMusicCommandTextRef.current) return;
+                const handled = await onMusicCommandTextRef.current(latest, 'voice');
+                if (handled) {
+                  musicCommandConsumedTurnRef.current = true;
+                  clearWatchdog();
+                  stopAllPlayback();
+                  currentAssistantTurnRef.current = '';
+                  setAssistantTranscript('');
+                  if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                    wsRef.current.send(JSON.stringify({ type: 'interrupt' }));
+                  }
+                  setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
+                  setLevel(0);
+                }
+              }, 420);
+            }
           } else if (data.type === 'output_transcript') {
+            if (musicCommandConsumedTurnRef.current) return;
             clearWatchdog();
             const text = data.text || '';
             currentAssistantTurnRef.current += text;
             setAssistantTranscript(currentAssistantTurnRef.current);
           } else if (data.type === 'audio' && data.audio) {
+            if (musicCommandConsumedTurnRef.current) return;
             clearWatchdog();
             playLiveAudioChunk(data.audio);
           } else if (data.type === 'interrupted') {
             stopAllPlayback();
             currentAssistantTurnRef.current = '';
             setAssistantTranscript('');
-            setStatus(micMutedRef.current ? 'muted' : 'listening');
+            setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
             setLevel(0);
           } else if (data.type === 'turn_complete') {
             clearWatchdog();
+            if (wsMusicDebounceTimerRef.current) {
+              clearTimeout(wsMusicDebounceTimerRef.current);
+              wsMusicDebounceTimerRef.current = null;
+            }
             const uText = currentUserTurnRef.current.trim();
             const aText = currentAssistantTurnRef.current.trim();
-            if (uText && aText) {
+            const alreadyConsumed = musicCommandConsumedTurnRef.current;
+            musicCommandConsumedTurnRef.current = false;
+
+            if (!alreadyConsumed && uText && onMusicCommandTextRef.current) {
+              Promise.resolve(onMusicCommandTextRef.current(uText, 'voice')).then((handled: boolean) => {
+                if (handled) {
+                  stopAllPlayback();
+                  setAssistantTranscript('');
+                  if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                    wsRef.current.send(JSON.stringify({ type: 'interrupt' }));
+                  }
+                } else if (uText && aText) {
+                  onSyncVoiceTurnRef.current(uText, aText);
+                }
+              });
+            } else if (!alreadyConsumed && uText && aText) {
               onSyncVoiceTurnRef.current(uText, aText);
             }
             currentUserTurnRef.current = '';
@@ -1063,12 +1180,12 @@ export function VoiceModeOverlay({
           const now = performance.now();
           const SPEECH_RMS_THRESHOLD = 0.022;
 
-          if (statusRef.current === 'listening' && !micMutedRef.current) {
+          if (statusRef.current === 'listening' && !effectiveMicMutedRef.current) {
             setLevel(Math.min(1, rms * 5.5));
           }
 
           if (
-            micMutedRef.current ||
+            effectiveMicMutedRef.current ||
             statusRef.current === 'speaking' ||
             statusRef.current === 'thinking' ||
             httpTurnBusyRef.current
@@ -1165,7 +1282,7 @@ export function VoiceModeOverlay({
   ]);
 
   // Handle typing inside voice mode
-  const handleTypedSubmit = (e: FormEvent) => {
+  const handleTypedSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const text = typedInput.trim();
     if (!text) return;
@@ -1177,6 +1294,14 @@ export function VoiceModeOverlay({
     setAssistantTranscript('');
     setTypedInput('');
     stopAllPlayback();
+
+    if (onMusicCommandTextRef.current) {
+      const handled = await onMusicCommandTextRef.current(text, 'typed');
+      if (handled) {
+        setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
+        return;
+      }
+    }
 
     if (
       transportModeRef.current === 'live-ws' &&
@@ -1209,23 +1334,29 @@ export function VoiceModeOverlay({
     language === 'ar'
       ? {
           connecting: 'جاري التجهيز...',
-          listening:
-            transportMode === 'http-fallback'
+          listening: musicTalkMode
+            ? 'وطّينا صوت الأغنية — اتكلم دلوقتي (قول «وقف» أو «اللي بعده»)'
+            : transportMode === 'http-fallback'
               ? 'أنا معاك (الوضع المباشر البديل)، اتكلم براحتك'
               : 'أنا معاك، اتكلم براحتك',
           thinking: 'ثواني بفكر...',
           speaking: 'أحمد أبو النيل بيتكلم',
-          muted: 'الميكروفون مكتوم — تقدر تكتب هنا برضه',
+          muted: musicAutoMuted
+            ? 'الأغنية شغالة والمايك متوقف — اضغط «اتكلم» عشان أسمعك'
+            : 'الميكروفون مكتوم — تقدر تكتب هنا برضه',
         }
       : {
           connecting: 'Preparing...',
-          listening:
-            transportMode === 'http-fallback'
+          listening: musicTalkMode
+            ? 'Music lowered — speak now (say "stop" or "next")'
+            : transportMode === 'http-fallback'
               ? 'Listening (HTTP fallback mode)...'
               : 'Listening...',
           thinking: 'Thinking...',
           speaking: 'Ahmed Abou El Nile is speaking',
-          muted: 'Microphone muted — you can type below',
+          muted: musicAutoMuted
+            ? 'Music playing, mic paused — tap "Talk" to speak'
+            : 'Microphone muted — you can type below',
         };
 
   return (
@@ -1318,7 +1449,11 @@ export function VoiceModeOverlay({
       </div>
 
       {/* Center Circular Portrait with Sky-Blue/Blue/White Frame & Audio-Driven Lip-Sync */}
-      <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
+      <div
+        className={`flex flex-1 flex-col items-center justify-center px-6 text-center transition-[padding] duration-200 ${
+          musicActive ? 'pt-52 sm:pt-56' : ''
+        }`}
+      >
         <SpeakingAvatar
           audioLevel={level}
           isSpeaking={status === 'speaking'}
@@ -1420,6 +1555,10 @@ export function VoiceModeOverlay({
             type="button"
             onClick={() => {
               unlockAudioContexts();
+              if (musicAutoMuted && onToggleMusicTalkModeRef.current) {
+                onToggleMusicTalkModeRef.current();
+                return;
+              }
               setIsMicMuted((prev) => {
                 const next = !prev;
                 if (status !== 'connecting') {
@@ -1429,7 +1568,7 @@ export function VoiceModeOverlay({
               });
             }}
             aria-label={
-              isMicMuted
+              effectiveMicMuted
                 ? language === 'ar'
                   ? 'تشغيل الميكروفون'
                   : 'Unmute microphone'
@@ -1438,10 +1577,10 @@ export function VoiceModeOverlay({
                   : 'Mute microphone'
             }
             className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white text-zinc-900 shadow-sm transition-colors hover:bg-zinc-100 ${
-              isMicMuted ? 'ring-2 ring-zinc-400' : ''
+              effectiveMicMuted ? 'ring-2 ring-zinc-400' : ''
             }`}
           >
-            {isMicMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+            {effectiveMicMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
           </button>
 
           <button
