@@ -11,11 +11,11 @@ import {
 } from './voiceProfile.ts';
 import { DEFAULT_SETTINGS } from './chatLogic.ts';
 
-test('default settings use normal Gemini AI voice with autoSpeak enabled', () => {
+test('default settings use normal Gemini AI voice with autoSpeak disabled by default', () => {
   assert.equal(DEFAULT_SETTINGS.geminiVoice, DEFAULT_GEMINI_VOICE);
   assert.equal(DEFAULT_SETTINGS.geminiVoice, 'ar-eg-concierge-1');
   assert.equal(DEFAULT_SETTINGS.voiceEngine, 'gemini');
-  assert.equal(DEFAULT_SETTINGS.autoSpeak, true);
+  assert.equal(DEFAULT_SETTINGS.autoSpeak, false);
   assert.equal(VOICE_OPTIONS.some((v) => String(v.id) === 'ahmed-personal'), false);
   assert.ok(SILENT_WAV_DATA_URI.startsWith('data:audio/wav;base64,'));
 });

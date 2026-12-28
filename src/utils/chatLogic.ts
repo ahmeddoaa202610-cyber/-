@@ -4,7 +4,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   language: 'ar',
   theme: 'dark',
   speechRate: 1,
-  autoSpeak: true,
+  autoSpeak: false,
   voiceEngine: 'gemini',
   geminiVoice: 'ar-eg-concierge-1',
   voiceProfileV3: true,

@@ -4,14 +4,10 @@ import {
   Equal,
   Moon,
   MoreVertical,
-  Pause,
   PhoneOff,
-  Play,
   Settings,
-  Square,
   SquarePen,
   Sun,
-  Volume2,
   X,
 } from 'lucide-react';
 import type {
@@ -63,7 +59,9 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { VoiceModeOverlay } from './components/VoiceModeOverlay';
+import { TopAudioPlayerBar } from './components/TopAudioPlayerBar';
 import { YouTubePlayerCard, type YouTubeTrackItem } from './components/YouTubePlayerCard';
+import { estimateSpeechDurationSeconds } from './utils/audioPlayerState';
 
 const CONVERSATIONS_STORAGE_KEY = 'aan_ai_conversations_v1';
 const SETTINGS_STORAGE_KEY = 'aan_ai_settings_v1';
@@ -150,6 +148,8 @@ export default function App() {
   const [isRecording, setIsRecording] = useState(false);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const [speechStatus, setSpeechStatus] = useState<SpeechStatus>('idle');
+  const [speechCurrentTimeSec, setSpeechCurrentTimeSec] = useState(0);
+  const [speechDurationSec, setSpeechDurationSec] = useState(0);
 
   // YouTube Music Player state (shared seamlessly across Chat & Voice Mode)
   const [musicTracks, setMusicTracks] = useState<YouTubeTrackItem[]>([]);
@@ -160,6 +160,9 @@ export default function App() {
   const [musicTalkMode, setMusicTalkMode] = useState(false);
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  const ttsAbortControllerRef = useRef<AbortController | null>(null);
+  const speechProgressTimerRef = useRef<number | null>(null);
+  const speechGenerationIdRef = useRef(0);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordingStreamRef = useRef<MediaStream | null>(null);
@@ -339,6 +342,11 @@ export default function App() {
   useEffect(() => {
     return () => {
       abortControllerRef.current?.abort();
+      ttsAbortControllerRef.current?.abort();
+      if (speechProgressTimerRef.current !== null) {
+        window.clearInterval(speechProgressTimerRef.current);
+        speechProgressTimerRef.current = null;
+      }
       recognitionRef.current?.stop();
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         try {
@@ -388,14 +396,8 @@ export default function App() {
       return audio;
     }
 
-    // Never hijack or overwrite an actively playing real TTS audio track
-    if (
-      audioUnlockedRef.current &&
-      audio.src &&
-      audio.src !== SILENT_WAV_DATA_URI &&
-      !audio.paused &&
-      !audio.ended
-    ) {
+    // Already unlocked in this session — never overwrite audio.src or schedule an async pause
+    if (audioUnlockedRef.current) {
       return audio;
     }
 
@@ -406,7 +408,9 @@ export default function App() {
       if (p && typeof p.then === 'function') {
         p.then(() => {
           audioUnlockedRef.current = true;
-          audio.pause();
+          if (audio.src === SILENT_WAV_DATA_URI) {
+            audio.pause();
+          }
         }).catch(() => {});
       }
     } catch {
@@ -475,11 +479,42 @@ export default function App() {
     }
   }, [settings.soundEffectsEnabled]);
 
+  const clearSpeechProgressTimer = useCallback(() => {
+    if (speechProgressTimerRef.current !== null) {
+      window.clearInterval(speechProgressTimerRef.current);
+      speechProgressTimerRef.current = null;
+    }
+  }, []);
+
+  const startSpeechProgressTimer = useCallback(
+    (genId: number, estimatedDurationSec: number) => {
+      clearSpeechProgressTimer();
+      speechProgressTimerRef.current = window.setInterval(() => {
+        if (speechGenerationIdRef.current !== genId) {
+          clearSpeechProgressTimer();
+          return;
+        }
+        setSpeechCurrentTimeSec((prev) =>
+          Math.min(estimatedDurationSec, Number((prev + 0.2).toFixed(2)))
+        );
+      }, 200);
+    },
+    [clearSpeechProgressTimer]
+  );
+
   const stopSpeech = useCallback(() => {
+    speechGenerationIdRef.current += 1;
+    ttsAbortControllerRef.current?.abort();
+    ttsAbortControllerRef.current = null;
+    clearSpeechProgressTimer();
+
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
     if (audioElRef.current) {
+      audioElRef.current.onloadedmetadata = null;
+      audioElRef.current.ondurationchange = null;
+      audioElRef.current.ontimeupdate = null;
       audioElRef.current.onplay = null;
       audioElRef.current.onpause = null;
       audioElRef.current.onended = null;
@@ -493,15 +528,26 @@ export default function App() {
     }
     setSpeakingMessageId(null);
     setSpeechStatus('idle');
-  }, []);
+    setSpeechCurrentTimeSec(0);
+    setSpeechDurationSec(0);
+  }, [clearSpeechProgressTimer]);
 
   const speakWithBrowser = useCallback(
-    (messageId: string, text: string) => {
+    (messageId: string, text: string, genId: number) => {
+      if (speechGenerationIdRef.current !== genId) return;
       if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        stopSpeech();
         return;
       }
       const cleaned = stripMarkdownForSpeech(text);
-      if (!cleaned) return;
+      if (!cleaned) {
+        stopSpeech();
+        return;
+      }
+
+      const estimatedSec = estimateSpeechDurationSeconds(cleaned, settings.speechRate);
+      setSpeechDurationSec(estimatedSec);
+      setSpeechCurrentTimeSec(0);
 
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(cleaned);
@@ -517,25 +563,44 @@ export default function App() {
       if (preferred) utterance.voice = preferred;
 
       utterance.onstart = () => {
+        if (speechGenerationIdRef.current !== genId) return;
         setSpeakingMessageId(messageId);
         setSpeechStatus('playing');
+        startSpeechProgressTimer(genId, estimatedSec);
       };
-      utterance.onpause = () => setSpeechStatus('paused');
-      utterance.onresume = () => setSpeechStatus('playing');
+      utterance.onpause = () => {
+        if (speechGenerationIdRef.current !== genId) return;
+        clearSpeechProgressTimer();
+        setSpeechStatus('paused');
+      };
+      utterance.onresume = () => {
+        if (speechGenerationIdRef.current !== genId) return;
+        setSpeechStatus('playing');
+        startSpeechProgressTimer(genId, estimatedSec);
+      };
       utterance.onend = () => {
+        if (speechGenerationIdRef.current !== genId) return;
+        clearSpeechProgressTimer();
         setSpeakingMessageId(null);
         setSpeechStatus('idle');
+        setSpeechCurrentTimeSec(0);
+        setSpeechDurationSec(0);
       };
       utterance.onerror = () => {
+        if (speechGenerationIdRef.current !== genId) return;
+        clearSpeechProgressTimer();
         setSpeakingMessageId(null);
         setSpeechStatus('idle');
+        setSpeechCurrentTimeSec(0);
+        setSpeechDurationSec(0);
       };
 
       setSpeakingMessageId(messageId);
       setSpeechStatus('playing');
+      startSpeechProgressTimer(genId, estimatedSec);
       window.speechSynthesis.speak(utterance);
     },
-    [settings.speechRate]
+    [clearSpeechProgressTimer, settings.speechRate, startSpeechProgressTimer, stopSpeech]
   );
 
   const speakMessage = useCallback(
@@ -545,12 +610,17 @@ export default function App() {
 
       // Toggle pause/resume if clicking the currently active message
       if (speakingMessageId === message.id) {
-        if (settings.voiceEngine === 'gemini' && audioElRef.current) {
+        if (
+          settings.voiceEngine === 'gemini' &&
+          audioElRef.current &&
+          audioElRef.current.src &&
+          audioElRef.current.src !== SILENT_WAV_DATA_URI
+        ) {
           if (speechStatus === 'playing') {
             audioElRef.current.pause();
             setSpeechStatus('paused');
           } else if (speechStatus === 'paused') {
-            await audioElRef.current.play();
+            await audioElRef.current.play().catch(() => {});
             setSpeechStatus('playing');
           }
           return;
@@ -558,79 +628,130 @@ export default function App() {
         if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
           if (speechStatus === 'playing') {
             window.speechSynthesis.pause();
+            clearSpeechProgressTimer();
             setSpeechStatus('paused');
           } else if (speechStatus === 'paused') {
             window.speechSynthesis.resume();
             setSpeechStatus('playing');
+            startSpeechProgressTimer(speechGenerationIdRef.current, speechDurationSec || 1);
           }
           return;
         }
       }
 
       stopSpeech();
+      const genId = speechGenerationIdRef.current;
 
       if (settings.voiceEngine === 'gemini') {
         const cleaned = stripMarkdownForSpeech(text);
         if (!cleaned) return;
+        const estimatedSec = estimateSpeechDurationSeconds(cleaned, settings.speechRate);
         const audio = unlockMobileAudio() || new Audio();
         audioElRef.current = audio;
+        const ttsController = new AbortController();
+        ttsAbortControllerRef.current = ttsController;
+
         setSpeakingMessageId(message.id);
         setSpeechStatus('loading');
+        setSpeechCurrentTimeSec(0);
+        setSpeechDurationSec(estimatedSec);
+
         try {
           const res = await fetch(getFullServerUrl('/api/tts'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...getDeviceHeaders() },
+            signal: ttsController.signal,
             body: JSON.stringify({
               text: cleaned,
               language: /[\u0600-\u06FF]/.test(cleaned) ? 'ar' : 'en',
               voice: settings.geminiVoice,
             }),
           });
+          if (speechGenerationIdRef.current !== genId) return;
+
           const data = await res.json();
+          if (speechGenerationIdRef.current !== genId) return;
+
           if (!res.ok || !data.audioDataUrl) {
-            speakWithBrowser(message.id, text);
+            speakWithBrowser(message.id, text, genId);
             return;
           }
+
+          let didFallback = false;
+          const fallbackToBrowser = () => {
+            if (didFallback || speechGenerationIdRef.current !== genId) return;
+            didFallback = true;
+            speakWithBrowser(message.id, text, genId);
+          };
 
           audio.muted = false;
           audio.src = data.audioDataUrl;
           audio.playbackRate = settings.speechRate;
-          audio.onplay = () => setSpeechStatus('playing');
+          const syncAudioDuration = () => {
+            if (speechGenerationIdRef.current !== genId) return;
+            if (Number.isFinite(audio.duration) && audio.duration > 0) {
+              setSpeechDurationSec(audio.duration);
+            }
+          };
+          audio.onloadedmetadata = syncAudioDuration;
+          audio.ondurationchange = syncAudioDuration;
+          audio.ontimeupdate = () => {
+            if (speechGenerationIdRef.current !== genId) return;
+            if (Number.isFinite(audio.currentTime)) {
+              setSpeechCurrentTimeSec(audio.currentTime);
+            }
+            if (Number.isFinite(audio.duration) && audio.duration > 0) {
+              setSpeechDurationSec(audio.duration);
+            }
+          };
+          audio.onplay = () => {
+            if (speechGenerationIdRef.current !== genId) return;
+            setSpeechStatus('playing');
+          };
           audio.onpause = () => {
+            if (speechGenerationIdRef.current !== genId) return;
             if (!audio.ended) setSpeechStatus('paused');
           };
           audio.onended = () => {
+            if (speechGenerationIdRef.current !== genId) return;
             setSpeakingMessageId(null);
             setSpeechStatus('idle');
+            setSpeechCurrentTimeSec(0);
+            setSpeechDurationSec(0);
           };
-          audio.onerror = () => {
-            speakWithBrowser(message.id, text);
-          };
+          audio.onerror = fallbackToBrowser;
           try {
             await audio.play();
           } catch (playErr) {
+            if (speechGenerationIdRef.current !== genId) return;
             const errName = playErr instanceof Error ? playErr.name : '';
             if (errName === 'NotAllowedError') {
               setSpeechStatus('paused');
             } else {
-              speakWithBrowser(message.id, text);
+              fallbackToBrowser();
             }
           }
-        } catch {
-          speakWithBrowser(message.id, text);
+        } catch (err) {
+          if ((err as Error)?.name === 'AbortError' || speechGenerationIdRef.current !== genId) {
+            return;
+          }
+          speakWithBrowser(message.id, text, genId);
         }
         return;
       }
 
-      speakWithBrowser(message.id, text);
+      speakWithBrowser(message.id, text, genId);
     },
     [
+      clearSpeechProgressTimer,
       settings.geminiVoice,
       settings.speechRate,
       settings.voiceEngine,
       speakWithBrowser,
       speakingMessageId,
+      speechDurationSec,
       speechStatus,
+      startSpeechProgressTimer,
       stopSpeech,
       unlockMobileAudio,
     ]
@@ -1080,15 +1201,6 @@ export default function App() {
               // ignore notification errors
             }
           }
-          if (settings.autoSpeak) {
-            speakMessage({
-              id: assistantMsgId,
-              role: 'assistant',
-              type: 'text',
-              content: displayedText,
-              createdAt: Date.now(),
-            });
-          }
         }
       } catch (err) {
         streamFinished = true;
@@ -1126,12 +1238,10 @@ export default function App() {
       memory,
       playUiChime,
       settings.assistantPersonality,
-      settings.autoSpeak,
       settings.customInstruction,
       settings.language,
       settings.memoryEnabled,
       settings.notificationsEnabled,
-      speakMessage,
       strings.brandName,
       strings.busyRetryMessage,
     ]
@@ -1266,9 +1376,6 @@ export default function App() {
         setIsRecording(false);
       }
       stopSpeech();
-      if (settings.autoSpeak) {
-        unlockMobileAudio();
-      }
       setNotice(null);
 
       const convId = ensureConversation();
@@ -1405,8 +1512,6 @@ export default function App() {
       runChatStream,
       runImageGeneration,
       stopSpeech,
-      unlockMobileAudio,
-      settings.autoSpeak,
       settings.memoryEnabled,
     ]
   );
@@ -1863,9 +1968,6 @@ export default function App() {
     if (msgs.length === 0) return;
 
     stopSpeech();
-    if (settings.autoSpeak) {
-      unlockMobileAudio();
-    }
     const assistantMsgId = generateId();
     const placeholder: ChatMessage = {
       id: assistantMsgId,
@@ -1884,7 +1986,7 @@ export default function App() {
       )
     );
     await runChatStream(activeConversation.id, msgs, assistantMsgId);
-  }, [activeConversation, isBusy, runChatStream, settings.autoSpeak, stopSpeech, unlockMobileAudio]);
+  }, [activeConversation, isBusy, runChatStream, stopSpeech]);
 
   const handleEditImage = useCallback((message: ChatMessage) => {
     setMode('image');
@@ -1986,12 +2088,22 @@ export default function App() {
   );
 
   const handleToggleActiveSpeech = useCallback(async () => {
-    if (!speakingMessageId || !activeConversation) return;
-    const msg = activeConversation.messages.find((m) => m.id === speakingMessageId);
+    if (!speakingMessageId) return;
+    const msg = activeConversation?.messages.find((m) => m.id === speakingMessageId);
     if (msg) {
       await speakMessage(msg);
+      return;
     }
-  }, [activeConversation, speakMessage, speakingMessageId]);
+    if (speakingMessageId === '__settings_voice_test__') {
+      await speakMessage({
+        id: '__settings_voice_test__',
+        role: 'assistant',
+        type: 'text',
+        content: strings.testVoiceSample,
+        createdAt: Date.now(),
+      });
+    }
+  }, [activeConversation, speakMessage, speakingMessageId, strings.testVoiceSample]);
 
   const handleExportChats = useCallback(() => {
     const blob = new Blob([JSON.stringify(conversations, null, 2)], {
@@ -2239,6 +2351,18 @@ export default function App() {
             <div className="absolute inset-0 bg-black/60" />
           </div>
 
+          {/* Top-of-Chat Floating Audio Player (only shown after user taps message speaker icon) */}
+          {speakingMessageId && speechStatus !== 'idle' && (
+            <TopAudioPlayerBar
+              status={speechStatus}
+              currentTimeSec={speechCurrentTimeSec}
+              durationSec={speechDurationSec}
+              onTogglePlayPause={handleToggleActiveSpeech}
+              onClose={stopSpeech}
+              strings={strings}
+            />
+          )}
+
           {/* Minimized Live Voice Call Bar (Return to Voice Mode or End Call) */}
           {voiceCallActive && !voiceModeVisible && (
             <div className="relative z-10 mx-auto mt-2 flex w-full max-w-3xl items-center justify-between gap-3 px-4">
@@ -2315,7 +2439,9 @@ export default function App() {
               className={`relative z-10 flex-1 overflow-y-auto px-4 py-8 ${
                 (musicTracks.length > 0 || musicIsLoading) && !(voiceCallActive && voiceModeVisible)
                   ? 'pt-64 sm:pt-72'
-                  : ''
+                  : speakingMessageId && speechStatus !== 'idle'
+                    ? 'pt-20'
+                    : ''
               }`}
             >
               <div className="mx-auto flex w-full max-w-3xl flex-col items-center justify-center text-center min-h-full">
@@ -2375,7 +2501,9 @@ export default function App() {
               className={`chat-scroll-region relative z-10 flex-1 overflow-y-auto ${
                 (musicTracks.length > 0 || musicIsLoading) && !(voiceCallActive && voiceModeVisible)
                   ? 'pt-64 sm:pt-72'
-                  : ''
+                  : speakingMessageId && speechStatus !== 'idle'
+                    ? 'pt-16'
+                    : ''
               }`}
             >
               <div className="mx-auto w-full max-w-3xl py-4">
@@ -2398,65 +2526,6 @@ export default function App() {
                 <div className="h-4" />
               </div>
             </main>
-
-            {/* Floating Audio Playback Indicator (shown while reading a reply aloud) */}
-            {speakingMessageId && speechStatus !== 'idle' && (
-              <div className="relative z-10 mx-auto mb-2 w-full max-w-3xl px-3 sm:px-4">
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className="flex items-center justify-between gap-3 rounded-2xl border border-sky-400/50 bg-white/95 px-3.5 py-2 shadow-lg backdrop-blur-md dark:border-sky-500/40 dark:bg-[#17171C]/95"
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <span
-                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-zinc-900 shadow-xs"
-                      style={{
-                        background:
-                          'linear-gradient(135deg, #ffffff 0%, #bae6fd 35%, #38bdf8 70%, #2563eb 100%)',
-                      }}
-                    >
-                      <Volume2
-                        className={`h-4 w-4 ${speechStatus === 'playing' || speechStatus === 'loading' ? 'animate-pulse' : ''}`}
-                      />
-                    </span>
-                    <span className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                      {speechStatus === 'loading'
-                        ? strings.preparingAudio
-                        : speechStatus === 'paused'
-                          ? strings.speechPaused
-                          : strings.readingAloud}
-                    </span>
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {speechStatus !== 'loading' && (
-                      <button
-                        type="button"
-                        onClick={handleToggleActiveSpeech}
-                        aria-label={speechStatus === 'playing' ? strings.pauseSpeech : strings.resumeSpeech}
-                        title={speechStatus === 'playing' ? strings.pauseSpeech : strings.resumeSpeech}
-                        className="flex h-8 w-8 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100"
-                      >
-                        {speechStatus === 'playing' ? (
-                          <Pause className="h-3.5 w-3.5" />
-                        ) : (
-                          <Play className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={stopSpeech}
-                      aria-label={strings.stopSpeech}
-                      title={strings.stopSpeech}
-                      className="flex h-8 w-8 items-center justify-center rounded-full border border-zinc-200 bg-white text-red-700 shadow-xs transition-colors hover:bg-red-50"
-                    >
-                      <Square className="h-3 w-3 fill-current" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
 
             <div
               className="relative z-10 shrink-0 bg-transparent pt-1.5"
