@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   classifyServerErrorString,
   diagnoseWsFailure,
+  formatVoiceRequestError,
   getNextWsRetryDelayMs,
+  shouldBypassWebSocketForHost,
 } from './wsDiagnostics';
 
 test('classifyServerErrorString identifies api_key, model, quota, and network errors', () => {
@@ -44,4 +46,32 @@ test('getNextWsRetryDelayMs returns progressive delays for silent retries', () =
   assert.equal(getNextWsRetryDelayMs(1), 1200);
   assert.equal(getNextWsRetryDelayMs(2), 2000);
   assert.equal(getNextWsRetryDelayMs(5), 2000);
+});
+
+test('shouldBypassWebSocketForHost returns true for any *.vercel.app or vercel.app hostname', () => {
+  assert.equal(shouldBypassWebSocketForHost('ahmed-ai.vercel.app'), true);
+  assert.equal(shouldBypassWebSocketForHost('preview-123.vercel.app'), true);
+  assert.equal(shouldBypassWebSocketForHost('VERCEL.APP'), true);
+  assert.equal(shouldBypassWebSocketForHost('localhost'), false);
+  assert.equal(shouldBypassWebSocketForHost('ais-pre-xyz.europe-west2.run.app'), false);
+});
+
+test('formatVoiceRequestError displays status code, error code, and error message clearly', () => {
+  const arErr = formatVoiceRequestError({
+    status: 503,
+    code: 'MISSING_API_KEY',
+    message: 'مفتاح API غير مضبوط',
+    language: 'ar',
+  });
+  assert.match(arErr, /503/);
+  assert.match(arErr, /MISSING_API_KEY/);
+  assert.match(arErr, /مفتاح API غير مضبوط/);
+
+  const enErr = formatVoiceRequestError({
+    status: 500,
+    code: 'INTERNAL_ERROR',
+    message: 'Server failed',
+    language: 'en',
+  });
+  assert.equal(enErr, 'Error 500 (INTERNAL_ERROR): Server failed');
 });

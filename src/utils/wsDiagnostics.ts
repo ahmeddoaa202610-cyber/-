@@ -161,3 +161,34 @@ export function getNextWsRetryDelayMs(retryIndex: number): number {
   const schedule = [600, 1200, 2000];
   return schedule[Math.min(Math.max(0, retryIndex), schedule.length - 1)];
 }
+
+export function shouldBypassWebSocketForHost(hostname?: string | null): boolean {
+  const cleanHost = (hostname || '').trim().toLowerCase().split(':')[0];
+  return cleanHost === 'vercel.app' || cleanHost.endsWith('.vercel.app');
+}
+
+export function formatVoiceRequestError(params: {
+  status?: number;
+  code?: string;
+  message?: string;
+  language: 'ar' | 'en';
+}): string {
+  const { status, code, message, language } = params;
+  const cleanCode = code?.trim() || '';
+  const cleanMsg = message?.trim() || '';
+  const hasStatus = typeof status === 'number' && status > 0;
+
+  if (language === 'ar') {
+    const labelParts: string[] = [];
+    if (hasStatus) labelParts.push(`رقم الخطأ ${status}`);
+    if (cleanCode) labelParts.push(hasStatus ? `(${cleanCode})` : `كود الخطأ: ${cleanCode}`);
+    const prefix = labelParts.length > 0 ? labelParts.join(' ') : 'خطأ في الاتصال';
+    return cleanMsg ? `${prefix}: ${cleanMsg}` : `${prefix}: تعذر إكمال الطلب.`;
+  }
+
+  const labelParts: string[] = [];
+  if (hasStatus) labelParts.push(`Error ${status}`);
+  if (cleanCode) labelParts.push(hasStatus ? `(${cleanCode})` : `Error code ${cleanCode}`);
+  const prefix = labelParts.length > 0 ? labelParts.join(' ') : 'Request error';
+  return cleanMsg ? `${prefix}: ${cleanMsg}` : `${prefix}: Request failed.`;
+}

@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AppSettings, ChatMessage, Language } from '../types';
-import { getFullServerUrl, getFullWebSocketUrl } from '../utils/apiConfig';
+import { getFullServerUrl, getFullWebSocketUrl, getServerOrigin } from '../utils/apiConfig';
 import {
   base64Int16ToFloat32,
   calculateRms,
@@ -24,7 +24,9 @@ import { stripMarkdownForSpeech } from '../utils/chatLogic';
 import { computeAudioAmplitudeFromBytes } from '../utils/lipSync';
 import {
   diagnoseWsFailure,
+  formatVoiceRequestError,
   getNextWsRetryDelayMs,
+  shouldBypassWebSocketForHost,
   type DiagnosedWsFailure,
   type HealthProbeResult,
   type WsFailureCategory,
@@ -266,7 +268,7 @@ export function VoiceModeOverlay({
     }
   }, []);
 
-  // Mobile Web Audio Unlocker: synchronous execution on touch / click
+  // Mobile Web Audio Unlocker: synchronous execution on touch / pointer / click
   const unlockAudioContexts = useCallback(() => {
     try {
       const ctx = ensurePlaybackGraph();
@@ -280,6 +282,10 @@ export function VoiceModeOverlay({
         } catch {
           // ignore
         }
+      }
+
+      if (micCtxRef.current && micCtxRef.current.state === 'suspended') {
+        micCtxRef.current.resume().catch(() => {});
       }
 
       if (!voiceAudioElRef.current && typeof Audio !== 'undefined') {
@@ -321,17 +327,20 @@ export function VoiceModeOverlay({
           const detail =
             lastServerErrorRef.current ||
             (language === 'ar'
-              ? 'انتهت مهلة استجابة السيرفر (15 ثانية)'
-              : 'Server response timed out (15 seconds)');
+              ? 'انتهت مهلة انتظار رد السيرفر (45 ثانية)'
+              : 'Server response timed out (45 seconds)');
           setNoticeMessage(
-            language === 'ar'
-              ? `تأخر الرد لأكثر من 15 ثانية: (${detail})`
-              : `Response delayed over 15s: (${detail})`
+            formatVoiceRequestError({
+              status: 408,
+              code: 'TIMEOUT',
+              message: detail,
+              language,
+            })
           );
           setStatus(micMutedRef.current ? 'muted' : 'listening');
           setLevel(0);
         }
-      }, 15000);
+      }, 45000);
     },
     [clearWatchdog, language]
   );
@@ -489,9 +498,24 @@ export function VoiceModeOverlay({
           audioDataUrl?: string | null;
           silent?: boolean;
           error?: string;
+          code?: string;
         };
 
         clearWatchdog();
+
+        if (!res.ok) {
+          const formattedErr = formatVoiceRequestError({
+            status: res.status,
+            code: data.code,
+            message: data.error || res.statusText,
+            language,
+          });
+          lastServerErrorRef.current = formattedErr;
+          setNoticeMessage(formattedErr);
+          setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
+          setLevel(0);
+          return;
+        }
 
         if (data.silent) {
           setStatus(micMutedRef.current ? 'muted' : 'listening');
@@ -501,29 +525,38 @@ export function VoiceModeOverlay({
 
         if (data.userTranscript) setUserTranscript(data.userTranscript);
 
-        // Intercept music voice commands ("شغّل أغنية...", "وقف", "اللي بعده") before speaking assistant TTS
+        // Intercept music/video voice commands before speaking assistant TTS
         if (data.userTranscript && onMusicCommandTextRef.current) {
           const handledMusic = await onMusicCommandTextRef.current(data.userTranscript, 'voice');
           if (handledMusic) {
             setAssistantTranscript('');
+            setNoticeMessage(null);
             setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
             setLevel(0);
             return;
           }
         }
 
-        if (data.assistantText) setAssistantTranscript(data.assistantText);
-        if (data.userTranscript && data.assistantText) {
-          onSyncVoiceTurnRef.current(data.userTranscript, data.assistantText);
-        }
-
-        if (!res.ok || !data.assistantText) {
-          const errMsg = data.error || `HTTP ${res.status}`;
-          lastServerErrorRef.current = errMsg;
-          setNoticeMessage(errMsg);
+        if (!data.assistantText) {
+          const formattedErr = formatVoiceRequestError({
+            status: res.status,
+            code: data.code || 'EMPTY_RESPONSE',
+            message:
+              data.error ||
+              (language === 'ar' ? 'لم يصل رد نصي من السيرفر.' : 'Empty assistant response.'),
+            language,
+          });
+          lastServerErrorRef.current = formattedErr;
+          setNoticeMessage(formattedErr);
           setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
           setLevel(0);
           return;
+        }
+
+        setNoticeMessage(null);
+        setAssistantTranscript(data.assistantText);
+        if (data.userTranscript && data.assistantText) {
+          onSyncVoiceTurnRef.current(data.userTranscript, data.assistantText);
         }
 
         if (data.audioDataUrl && !speakerMutedRef.current) {
@@ -592,12 +625,14 @@ export function VoiceModeOverlay({
         clearWatchdog();
         if ((err as Error).name !== 'AbortError') {
           const msg = err instanceof Error ? err.message : String(err);
-          lastServerErrorRef.current = msg;
-          setNoticeMessage(
-            language === 'ar'
-              ? `تعذر إكمال طلب الصوت (HTTP): ${msg}`
-              : `HTTP voice request failed: ${msg}`
-          );
+          const errCode = (err as { name?: string })?.name || 'NETWORK_ERROR';
+          const formattedErr = formatVoiceRequestError({
+            code: errCode,
+            message: msg,
+            language,
+          });
+          lastServerErrorRef.current = formattedErr;
+          setNoticeMessage(formattedErr);
         }
         setStatus(micMutedRef.current ? 'muted' : 'listening');
         setLevel(0);
@@ -808,9 +843,19 @@ export function VoiceModeOverlay({
     }
 
     let isCancelled = false;
-    transportModeRef.current = 'live-ws';
-    setTransportMode('live-ws');
-    setStatus('connecting');
+    let apiOriginHost = '';
+    try {
+      apiOriginHost = new URL(getServerOrigin()).hostname;
+    } catch {
+      apiOriginHost = '';
+    }
+    const pageHost = typeof window !== 'undefined' ? window.location.hostname : '';
+    const isVercelDirectHttp =
+      shouldBypassWebSocketForHost(pageHost) || shouldBypassWebSocketForHost(apiOriginHost);
+
+    transportModeRef.current = isVercelDirectHttp ? 'http-fallback' : 'live-ws';
+    setTransportMode(isVercelDirectHttp ? 'http-fallback' : 'live-ws');
+    setStatus(isVercelDirectHttp ? (effectiveMicMutedRef.current ? 'muted' : 'listening') : 'connecting');
     setNoticeMessage(null);
     setWsDiagnostic(null);
     setUserTranscript('');
@@ -1118,7 +1163,17 @@ export function VoiceModeOverlay({
       };
     };
 
-    connectWebSocketAttempt(0);
+    if (!isVercelDirectHttp) {
+      connectWebSocketAttempt(0);
+    }
+
+    // Resume microphone & playback AudioContexts immediately on ANY touch/pointer/click gesture
+    const handleGlobalTouchResume = () => {
+      unlockAudioContexts();
+    };
+    window.addEventListener('touchstart', handleGlobalTouchResume, { passive: true });
+    window.addEventListener('pointerdown', handleGlobalTouchResume, { passive: true });
+    window.addEventListener('click', handleGlobalTouchResume, { passive: true });
 
     // Initialize Microphone with continuous streaming + WAV buffer fallback
     async function initMicrophone() {
@@ -1126,9 +1181,14 @@ export function VoiceModeOverlay({
         setIsMicMuted(true);
         setStatus('muted');
         setNoticeMessage(
-          language === 'ar'
-            ? 'الميكروفون غير مدعوم هنا. يمكنك الكتابة في الخانة بالأسفل.'
-            : 'Microphone not supported here. You can type below.'
+          formatVoiceRequestError({
+            code: 'MIC_UNSUPPORTED',
+            message:
+              language === 'ar'
+                ? 'الميكروفون غير مدعوم هنا. يمكنك الكتابة في الخانة بالأسفل.'
+                : 'Microphone not supported here. You can type below.',
+            language,
+          })
         );
         return;
       }
@@ -1156,7 +1216,10 @@ export function VoiceModeOverlay({
         micCtxRef.current = micCtx;
 
         if (micCtx.state === 'suspended') {
-          await micCtx.resume();
+          await Promise.race([
+            micCtx.resume().catch(() => {}),
+            new Promise((resolve) => setTimeout(resolve, 350)),
+          ]);
         }
 
         const sourceNode = micCtx.createMediaStreamSource(stream);
@@ -1250,10 +1313,19 @@ export function VoiceModeOverlay({
         if (isCancelled) return;
         setIsMicMuted(true);
         setStatus('muted');
+        const micErrCode = (err as { name?: string })?.name || 'MIC_PERMISSION_ERROR';
+        const micErrMsg =
+          err instanceof Error && err.message
+            ? err.message
+            : language === 'ar'
+              ? 'يرجى السماح بصلاحية الميكروفون من إعدادات المتصفح، أو الكتابة بالأسفل.'
+              : 'Please grant microphone permission in browser settings, or type below.';
         setNoticeMessage(
-          language === 'ar'
-            ? 'يرجى السماح بصلاحية الميكروفون من إعدادات الهاتف، أو الكتابة بالأسفل.'
-            : 'Please grant microphone permission in settings, or type below.'
+          formatVoiceRequestError({
+            code: micErrCode,
+            message: micErrMsg,
+            language,
+          })
         );
       }
     }
@@ -1262,6 +1334,9 @@ export function VoiceModeOverlay({
 
     return () => {
       isCancelled = true;
+      window.removeEventListener('touchstart', handleGlobalTouchResume);
+      window.removeEventListener('pointerdown', handleGlobalTouchResume);
+      window.removeEventListener('click', handleGlobalTouchResume);
       teardown();
     };
   }, [
@@ -1278,6 +1353,7 @@ export function VoiceModeOverlay({
     stopAllPlayback,
     submitHttpVoiceTurn,
     teardown,
+    unlockAudioContexts,
     voice,
   ]);
 
@@ -1363,6 +1439,7 @@ export function VoiceModeOverlay({
     <div
       onClick={unlockAudioContexts}
       onTouchStart={unlockAudioContexts}
+      onPointerDown={unlockAudioContexts}
       className="fixed inset-0 z-50 flex flex-col justify-between bg-black text-white overflow-hidden"
       style={{
         paddingTop: 'max(1rem, env(safe-area-inset-top))',
@@ -1500,8 +1577,12 @@ export function VoiceModeOverlay({
         )}
 
         {noticeMessage && (
-          <div className="mt-3 max-w-md rounded-2xl border border-zinc-800 bg-zinc-900/90 px-4 py-2 text-center shadow-lg">
-            <p className="text-xs leading-5 text-amber-200/90">{noticeMessage}</p>
+          <div
+            role="alert"
+            data-testid="voice-error-banner"
+            className="mt-3 max-w-md rounded-2xl border border-amber-500/40 bg-zinc-900/95 px-4 py-2.5 text-center shadow-lg"
+          >
+            <p className="text-xs leading-5 text-amber-200">{noticeMessage}</p>
           </div>
         )}
 
