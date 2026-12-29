@@ -1,4 +1,6 @@
 import {
+  clearTestLogs,
+  deleteDeviceById,
   extractClientIpFromRequest,
   extractDeviceIdFromHeaders,
   fetchAdminDashboard,
@@ -159,6 +161,27 @@ export async function handleAdminApiRequest(req: any, res: any): Promise<void> {
       return;
     }
     res.status(200).json({ ok: true, settings: result.settings });
+    return;
+  }
+
+  if (action === 'delete_device') {
+    const deviceId = typeof body.id === 'string' ? body.id : typeof req.query?.id === 'string' ? req.query.id : '';
+    const result = await deleteDeviceById({ id: deviceId });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error || 'Delete failed' });
+      return;
+    }
+    res.status(200).json({ ok: true });
+    return;
+  }
+
+  if (action === 'clear_test_logs') {
+    const result = await clearTestLogs({});
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error || 'Clear failed' });
+      return;
+    }
+    res.status(200).json({ ok: true, deletedCount: result.deletedCount });
     return;
   }
 

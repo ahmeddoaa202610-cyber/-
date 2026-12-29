@@ -888,6 +888,77 @@ export async function updateDeviceByAdmin({
   }
 }
 
+export async function deleteDeviceById({
+  id,
+  env = process.env,
+  fetchFn = fetch,
+}: {
+  id: string;
+  env?: NodeJS.ProcessEnv;
+  fetchFn?: typeof fetch;
+}): Promise<{ ok: boolean; status: number; error?: string }> {
+  const cleanId = normalizeDeviceId(id);
+  if (!cleanId) {
+    return { ok: false, status: 400, error: 'معرّف الجهاز غير صالح.' };
+  }
+  const config = getSupabaseConfig(env);
+  if (!config) {
+    return { ok: false, status: 503, error: 'قاعدة بيانات Supabase غير مضبوطة على السيرفر.' };
+  }
+
+  try {
+    const params = new URLSearchParams({ id: `eq.${cleanId}` });
+    await supabaseRequest(
+      config,
+      `devices?${params.toString()}`,
+      { method: 'DELETE', headers: { Prefer: 'return=representation' } },
+      fetchFn
+    );
+    return { ok: true, status: 200 };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 502,
+      error: err instanceof Error ? err.message : 'فشل حذف الجهاز من Supabase.',
+    };
+  }
+}
+
+export async function clearTestLogs({
+  env = process.env,
+  fetchFn = fetch,
+}: {
+  env?: NodeJS.ProcessEnv;
+  fetchFn?: typeof fetch;
+}): Promise<{ ok: boolean; status: number; deletedCount?: number; error?: string }> {
+  const config = getSupabaseConfig(env);
+  if (!config) {
+    return { ok: false, status: 503, error: 'قاعدة بيانات Supabase غير مضبوطة على السيرفر.' };
+  }
+
+  try {
+    const params = new URLSearchParams({
+      'or': '(name.is.null,name.eq.)',
+      'blocked': 'eq.false',
+      'plan': 'eq.free',
+    });
+    const rows = await supabaseRequest<unknown[]>(
+      config,
+      `devices?${params.toString()}`,
+      { method: 'DELETE', headers: { Prefer: 'return=representation' } },
+      fetchFn
+    );
+    const count = Array.isArray(rows) ? rows.length : 0;
+    return { ok: true, status: 200, deletedCount: count };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 502,
+      error: err instanceof Error ? err.message : 'فشل مسح السجلات التجريبية في Supabase.',
+    };
+  }
+}
+
 export async function updateAppSettingsByAdmin({
   input,
   env = process.env,

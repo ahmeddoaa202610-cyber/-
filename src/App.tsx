@@ -255,47 +255,136 @@ export default function App() {
     void clearLegacyAuthStorage();
   }, []);
 
-  // Register device UUID + standalone install state & fetch global announcement/settings gracefully
+  // Check if device registration should be ignored (bots, webdriver, AI Studio preview)
+  const shouldIgnoreDeviceRegistration = () => {
+    if (typeof window === 'undefined') return true;
+    if (typeof navigator !== 'undefined' && navigator.webdriver) return true;
+    const ua = (navigator.userAgent || '').toLowerCase();
+    const botKeywords = [
+      'bot',
+      'crawler',
+      'spider',
+      'headless',
+      'lighthouse',
+      'phantom',
+      'selenium',
+      'puppeteer',
+      'playwright',
+      'preview',
+      'aistudio',
+      'google-structured-data-testing-tool',
+      'pingdom',
+      'gtmetrix',
+    ];
+    if (botKeywords.some((kw) => ua.includes(kw))) return true;
+    try {
+      const hostname = window.location.hostname || '';
+      if (hostname.includes('ais-') || hostname.includes('googleusercontent') || hostname.includes('run.app')) {
+        return true;
+      }
+    } catch {}
+    return false;
+  };
+
+  // Fetch public settings gracefully on startup without registering device
   useEffect(() => {
     let active = true;
-    const syncDeviceHeartbeat = async () => {
+    const fetchPublicSettings = async () => {
       try {
         const res = await fetch(getFullServerUrl('/api/admin?action=heartbeat'), {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...getDeviceHeaders(),
-          },
-          body: JSON.stringify({
-            deviceId: getOrCreateDeviceId(),
-            installed: isStandalonePwa(),
-          }),
+          method: 'GET',
         });
         if (!res.ok) return;
         const data = (await res.json().catch(() => null)) as {
           settings?: { announcement?: string };
-          device?: { blocked?: boolean } | null;
         } | null;
         if (!active || !data) return;
         if (typeof data.settings?.announcement === 'string') {
           setGlobalAnnouncement(data.settings.announcement.trim());
         }
-        if (data.device?.blocked) {
-          setNotice(
-            settings.language === 'ar'
-              ? 'تم إيقاف هذا الجهاز من قِبل الإدارة.'
-              : 'This device has been blocked by the administrator.'
-          );
-        }
-      } catch {
-        // Ignore network/unconfigured DB errors gracefully so app always works offline or in preview
-      }
+      } catch {}
     };
-    void syncDeviceHeartbeat();
+    void fetchPublicSettings();
     return () => {
       active = false;
     };
+  }, []);
+
+  const hasInteractedRef = useRef(false);
+  const triggerDeviceHeartbeat = useCallback(async () => {
+    if (shouldIgnoreDeviceRegistration()) return;
+    try {
+      const res = await fetch(getFullServerUrl('/api/admin?action=heartbeat'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getDeviceHeaders(),
+        },
+        body: JSON.stringify({
+          deviceId: getOrCreateDeviceId(),
+          installed: isStandalonePwa(),
+        }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json().catch(() => null)) as {
+        settings?: { announcement?: string };
+        device?: { blocked?: boolean } | null;
+      } | null;
+      if (!data) return;
+      if (typeof data.settings?.announcement === 'string') {
+        setGlobalAnnouncement(data.settings.announcement.trim());
+      }
+      if (data.device?.blocked) {
+        setNotice(
+          settings.language === 'ar'
+            ? 'تم إيقاف هذا الجهاز من قِبل الإدارة.'
+            : 'This device has been blocked by the administrator.'
+        );
+      }
+    } catch {}
   }, [settings.language]);
+
+  const recordInteraction = useCallback(() => {
+    if (!hasInteractedRef.current) {
+      hasInteractedRef.current = true;
+      void triggerDeviceHeartbeat();
+    }
+  }, [triggerDeviceHeartbeat]);
+
+  useEffect(() => {
+    if (shouldIgnoreDeviceRegistration()) return;
+    let timer: ReturnType<typeof setInterval> | null = null;
+
+    const sendIfVisible = () => {
+      if (document.visibilityState === 'visible' && hasInteractedRef.current) {
+        void triggerDeviceHeartbeat();
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        sendIfVisible();
+        if (!timer) {
+          timer = setInterval(sendIfVisible, 60000);
+        }
+      } else {
+        if (timer) {
+          clearInterval(timer);
+          timer = null;
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    if (document.visibilityState === 'visible' && hasInteractedRef.current) {
+      timer = setInterval(sendIfVisible, 60000);
+    }
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (timer) clearInterval(timer);
+    };
+  }, [triggerDeviceHeartbeat]);
 
   // Sync theme, lang, and dir on <html>
   useEffect(() => {
@@ -855,6 +944,7 @@ export default function App() {
 
   // Microphone toggle: universal MediaRecorder -> /api/stt (Gemini Transcribe) with SpeechRecognition fallback
   const toggleRecording = useCallback(async () => {
+    recordInteraction();
     if (isRecording) {
       recognitionRef.current?.stop();
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
@@ -1456,6 +1546,7 @@ export default function App() {
 
   const handleSubmit = useCallback(
     async (overridePrompt?: string) => {
+      recordInteraction();
       if (isBusy) return;
       const text = (overridePrompt ?? input).trim();
       if (!text && attachments.length === 0) return;

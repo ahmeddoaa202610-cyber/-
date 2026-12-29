@@ -19,6 +19,7 @@ import {
   Volume2,
   Music,
   Image as ImageIcon,
+  Trash2,
 } from 'lucide-react';
 import { getFullServerUrl } from '../utils/apiConfig';
 
@@ -215,6 +216,107 @@ export default function AdminDashboard() {
     },
     [hydrateFromDashboard]
   );
+
+  const isOnlineDevice = useCallback((lastSeenIso: string | null | undefined): boolean => {
+    if (!lastSeenIso) return false;
+    const time = new Date(lastSeenIso).getTime();
+    if (Number.isNaN(time)) return false;
+    return Date.now() - time < 2 * 60 * 1000;
+  }, []);
+
+  const onlineNowCount = useMemo(() => {
+    return (dashboard?.devices || []).filter((d) => isOnlineDevice(d.last_seen)).length;
+  }, [dashboard?.devices, isOnlineDevice]);
+
+  const fetchDashboardSilent = useCallback(async (pwd: string) => {
+    try {
+      const res = await fetch(getFullServerUrl('/api/admin?action=dashboard'), {
+        method: 'GET',
+        headers: { 'X-Admin-Password': pwd },
+      });
+      if (!res.ok) return;
+      const data = (await res.json().catch(() => ({}))) as DashboardResponse;
+      if (data.ok) {
+        setDashboard(data);
+        setDeviceDrafts((prev) => {
+          const next = { ...prev };
+          for (const dev of data.devices || []) {
+            if (!next[dev.id]) {
+              next[dev.id] = {
+                name: dev.name || '',
+                plan: dev.plan || 'free',
+                paidUntilDate: dev.paid_until ? dev.paid_until.slice(0, 10) : '',
+              };
+            }
+          }
+          return next;
+        });
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (!activePassword) return;
+    const interval = setInterval(() => {
+      void fetchDashboardSilent(activePassword);
+    }, 30000);
+    return () => clearInterval(interval);
+  }, [activePassword, fetchDashboardSilent]);
+
+  const handleDeleteDevice = async (deviceId: string) => {
+    if (!activePassword) return;
+    if (!window.confirm('هل تريد حقاً حذف هذا الجهاز؟')) return;
+    try {
+      const res = await fetch(getFullServerUrl(`/api/admin?action=delete_device&id=${deviceId}`), {
+        method: 'POST',
+        headers: { 'X-Admin-Password': activePassword },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setActionFeedback({ type: 'error', text: data.error || 'تعذّر حذف الجهاز.' });
+        return;
+      }
+      setDashboard((prev) =>
+        prev
+          ? {
+              ...prev,
+              devices: prev.devices.filter((d) => d.id !== deviceId),
+              totalDevices: Math.max(0, prev.totalDevices - 1),
+            }
+          : prev
+      );
+      setActionFeedback({ type: 'success', text: 'تم حذف الجهاز بنجاح.' });
+    } catch {
+      setActionFeedback({ type: 'error', text: 'حدث خطأ أثناء الاتصال بالخادم.' });
+    }
+  };
+
+  const handleClearTestLogs = async () => {
+    if (!activePassword) return;
+    if (!window.confirm('هل تريد حقاً مسح السجلات التجريبية (غير المسمّاة، غير المحظورة، وخطة مجانية)؟')) return;
+    try {
+      const res = await fetch(getFullServerUrl('/api/admin?action=clear_test_logs'), {
+        method: 'POST',
+        headers: { 'X-Admin-Password': activePassword },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        deletedCount?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        setActionFeedback({ type: 'error', text: data.error || 'تعذّر مسح السجلات التجريبية.' });
+        return;
+      }
+      await fetchDashboardWithPassword(activePassword, false);
+      setActionFeedback({
+        type: 'success',
+        text: `تم مسح السجلات التجريبية بنجاح (${data.deletedCount ?? 0} جهاز).`,
+      });
+    } catch {
+      setActionFeedback({ type: 'error', text: 'حدث خطأ أثناء الاتصال بالخادم.' });
+    }
+  };
 
   const handleLoginSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -538,7 +640,7 @@ export default function AdminDashboard() {
         {/* KPI Cards */}
         <section
           aria-label="ملخص الأجهزة"
-          className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4"
+          className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 sm:gap-4"
         >
           <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#14151B]">
             <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">عدد الأجهزة الكلي</p>
@@ -547,6 +649,16 @@ export default function AdminDashboard() {
               className="mt-1.5 font-mono text-2xl font-bold tracking-tight text-zinc-950 tabular-nums dark:text-white"
             >
               {dashboard.totalDevices}
+            </p>
+          </div>
+          <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#14151B]">
+            <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">أونلاين دلوقتي</p>
+            <p
+              data-testid="metric-online-now"
+              className="mt-1.5 font-mono text-2xl font-bold tracking-tight text-emerald-600 tabular-nums dark:text-emerald-400 flex items-center gap-2"
+            >
+              <span className="h-3 w-3 rounded-full bg-emerald-500 animate-pulse" />
+              <span>{onlineNowCount}</span>
             </p>
           </div>
           <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#14151B]">
@@ -714,7 +826,17 @@ export default function AdminDashboard() {
               </h2>
             </div>
 
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:flex-wrap">
+              <button
+                type="button"
+                onClick={handleClearTestLogs}
+                className="inline-flex items-center gap-1 rounded-lg border border-orange-200 bg-orange-50 px-2.5 py-1.5 text-xs font-bold text-orange-700 hover:bg-orange-100 dark:border-orange-900/60 dark:bg-orange-950/40 dark:text-orange-300"
+                title="مسح السجلات غير المسمّاة وغير المحظورة على الخطة المجانية"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>مسح السجلات التجريبية</span>
+              </button>
+
               <div className="relative">
                 <Search className="pointer-events-none absolute start-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
                 <input
@@ -767,6 +889,7 @@ export default function AdminDashboard() {
                   paidUntilDate: dev.paid_until ? dev.paid_until.slice(0, 10) : '',
                 };
                 const isSavingThis = savingDeviceId === dev.id;
+                const isOnline = isOnlineDevice(dev.last_seen);
 
                 return (
                   <div
@@ -792,8 +915,14 @@ export default function AdminDashboard() {
                                 : 'text-emerald-600 dark:text-emerald-400'
                             }`}
                           >
-                            {dev.blocked ? 'محظور' : 'نشط'}
+                            {dev.blocked ? 'محظور' : 'مسموح'}
                           </span>
+                          {isOnline && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300">
+                              <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                              <span>أونلاين</span>
+                            </span>
+                          )}
                         </div>
                         <p className="truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
                           {dev.id}
@@ -889,6 +1018,16 @@ export default function AdminDashboard() {
                         >
                           <Ban className="h-3.5 w-3.5" />
                           <span>{dev.blocked ? 'فك حظر' : 'حظر'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isSavingThis}
+                          onClick={() => handleDeleteDevice(dev.id)}
+                          className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-2 text-xs font-bold text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/60 dark:bg-zinc-900 dark:text-red-400"
+                          title="حذف الجهاز"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     </div>
