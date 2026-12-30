@@ -172,23 +172,51 @@ export function formatVoiceRequestError(params: {
   code?: string;
   message?: string;
   language: 'ar' | 'en';
+  isOnline?: boolean;
 }): string {
-  const { status, code, message, language } = params;
+  const { status, code, message, language, isOnline } = params;
   const cleanCode = code?.trim() || '';
-  const cleanMsg = message?.trim() || '';
+  let cleanMsg = message?.trim() || '';
   const hasStatus = typeof status === 'number' && status > 0;
+
+  const lowerMsg = cleanMsg.toLowerCase();
+  const isRawFetchFailure =
+    lowerMsg.includes('failed to fetch') ||
+    lowerMsg.includes('load failed') ||
+    lowerMsg.includes('networkerror') ||
+    lowerMsg.includes('network request failed');
+
+  if (isRawFetchFailure) {
+    const offline =
+      typeof isOnline === 'boolean'
+        ? !isOnline
+        : typeof navigator !== 'undefined' && navigator.onLine === false;
+    if (language === 'ar') {
+      return offline
+        ? 'الجهاز غير متصل بالإنترنت حالياً. تأكد من الاتصال ثم اضغط إعادة المحاولة.'
+        : 'تعذّر الوصول إلى خادم الصوت عبر الشبكة الحالية. تأكد من اتصال الإنترنت أو أعد المحاولة.';
+    }
+    return offline
+      ? 'You appear to be offline. Please check your internet connection and retry.'
+      : 'Unable to reach the voice server over the current network. Please check your connection and retry.';
+  }
 
   if (language === 'ar') {
     const labelParts: string[] = [];
     if (hasStatus) labelParts.push(`رقم الخطأ ${status}`);
-    if (cleanCode) labelParts.push(hasStatus ? `(${cleanCode})` : `كود الخطأ: ${cleanCode}`);
+    if (cleanCode && cleanCode !== 'TypeError') {
+      labelParts.push(hasStatus ? `(${cleanCode})` : `كود الخطأ: ${cleanCode}`);
+    }
     const prefix = labelParts.length > 0 ? labelParts.join(' ') : 'خطأ في الاتصال';
     return cleanMsg ? `${prefix}: ${cleanMsg}` : `${prefix}: تعذر إكمال الطلب.`;
   }
 
   const labelParts: string[] = [];
   if (hasStatus) labelParts.push(`Error ${status}`);
-  if (cleanCode) labelParts.push(hasStatus ? `(${cleanCode})` : `Error code ${cleanCode}`);
+  if (cleanCode && cleanCode !== 'TypeError') {
+    labelParts.push(hasStatus ? `(${cleanCode})` : `Error code ${cleanCode}`);
+  }
   const prefix = labelParts.length > 0 ? labelParts.join(' ') : 'Request error';
   return cleanMsg ? `${prefix}: ${cleanMsg}` : `${prefix}: Request failed.`;
 }
+

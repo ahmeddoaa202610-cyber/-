@@ -20,8 +20,10 @@ import {
 import type { ChatMessage } from '../types';
 import { formatFileSize, stripMarkdownForSpeech } from '../utils/chatLogic';
 import type { UiStrings } from '../utils/i18n';
+import type { MusicPlayerSnapshot } from '../utils/musicController';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ChatVideoCard } from './ChatVideoCard';
+import { CompactMusicPlayer } from './CompactMusicPlayer';
 
 export type SpeechStatus = 'idle' | 'loading' | 'playing' | 'paused';
 
@@ -35,6 +37,16 @@ interface MessageItemProps {
   onRetry?: () => void;
   onEditImage?: (message: ChatMessage) => void;
   onRegenerateImage?: (message: ChatMessage) => void;
+  musicState?: MusicPlayerSnapshot;
+  activeMusicMessageId?: string | null;
+  musicAutoplayBlocked?: boolean;
+  onMusicToggleMessage?: (message: ChatMessage) => void;
+  onMusicSeek?: (timeSec: number) => void;
+  onMusicNext?: () => void;
+  onMusicPrevious?: () => void;
+  onMusicVolumeChange?: (vol: number) => void;
+  onMusicToggleMute?: () => void;
+  onMusicCloseMessage?: (messageId: string) => void;
   isLastAssistant: boolean;
   isBusy: boolean;
 }
@@ -49,6 +61,16 @@ export const MessageItem = memo(function MessageItem({
   onRetry,
   onEditImage,
   onRegenerateImage,
+  musicState,
+  activeMusicMessageId,
+  musicAutoplayBlocked = false,
+  onMusicToggleMessage,
+  onMusicSeek,
+  onMusicNext,
+  onMusicPrevious,
+  onMusicVolumeChange,
+  onMusicToggleMute,
+  onMusicCloseMessage,
   isLastAssistant,
   isBusy,
 }: MessageItemProps) {
@@ -312,6 +334,53 @@ export const MessageItem = memo(function MessageItem({
             searchLinks={message.videoSearchLinks}
             isStreaming={message.isStreaming}
             language={strings.back === 'رجوع' ? 'ar' : 'en'}
+          />
+        ) : message.type === 'music' ? (
+          <CompactMusicPlayer
+            track={
+              activeMusicMessageId === message.id && musicState?.currentTrack
+                ? musicState.currentTrack
+                : message.musicTracks?.[0] ?? null
+            }
+            tracksCount={
+              activeMusicMessageId === message.id && musicState
+                ? musicState.tracks.length
+                : message.musicTracks?.length ?? 0
+            }
+            currentIndex={
+              activeMusicMessageId === message.id && musicState ? musicState.currentIndex : 0
+            }
+            playlistTitle={message.musicPlaylistTitle}
+            isActiveMessage={activeMusicMessageId === message.id}
+            isPlaying={
+              activeMusicMessageId === message.id ? Boolean(musicState?.isPlaying) : false
+            }
+            isLoading={
+              Boolean(message.isStreaming) ||
+              (activeMusicMessageId === message.id && Boolean(musicState?.isLoading))
+            }
+            autoplayBlocked={
+              activeMusicMessageId === message.id ? musicAutoplayBlocked : false
+            }
+            currentTimeSec={
+              activeMusicMessageId === message.id ? musicState?.currentTimeSec ?? 0 : 0
+            }
+            durationSec={
+              activeMusicMessageId === message.id
+                ? musicState?.durationSec ?? 0
+                : message.musicTracks?.[0]?.durationSec ?? 0
+            }
+            volume={musicState?.volume ?? 85}
+            isMuted={Boolean(musicState?.isMuted)}
+            error={activeMusicMessageId === message.id ? musicState?.error : null}
+            language={strings.back === 'رجوع' ? 'ar' : 'en'}
+            onPlayPause={() => onMusicToggleMessage?.(message)}
+            onSeek={(t) => onMusicSeek?.(t)}
+            onNext={() => onMusicNext?.()}
+            onPrevious={() => onMusicPrevious?.()}
+            onVolumeChange={(v) => onMusicVolumeChange?.(v)}
+            onToggleMute={() => onMusicToggleMute?.()}
+            onClose={() => onMusicCloseMessage?.(message.id)}
           />
         ) : (
           /* Standard text / streaming Markdown message plain text without box or avatar */

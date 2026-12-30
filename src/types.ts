@@ -41,10 +41,22 @@ export interface VideoSearchLinks {
   googleVideo: string;
 }
 
+export interface MusicTrack {
+  id: string;
+  title: string;
+  artist: string;
+  audioUrl?: string;
+  youtubeVideoId?: string;
+  externalUrl?: string;
+  durationSec?: number;
+  isPreview?: boolean;
+  source: 'audius' | 'itunes' | 'youtube';
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
-  type: 'text' | 'image' | 'video';
+  type: 'text' | 'image' | 'video' | 'music';
   content: string;
   createdAt: number;
   attachments?: Attachment[];
@@ -55,6 +67,9 @@ export interface ChatMessage {
   videoQuery?: string;
   videoResults?: VideoResultItem[];
   videoSearchLinks?: VideoSearchLinks;
+  musicQuery?: string;
+  musicPlaylistTitle?: string;
+  musicTracks?: MusicTrack[];
   error?: boolean;
   errorDetail?: string;
   isStreaming?: boolean;

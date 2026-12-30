@@ -1,5 +1,9 @@
 import 'dotenv/config';
-import { searchEmbeddableYouTubeTracks, YouTubeSearchError } from '../../server/youtubeSearch.ts';
+import {
+  searchEmbeddableYouTubeTracks,
+  searchMusicTracks,
+  YouTubeSearchError,
+} from '../../server/youtubeSearch.ts';
 import {
   enforceDeviceAndFeaturePolicy,
   extractDeviceIdFromHeaders,
@@ -14,6 +18,7 @@ export default async function handler(req: any, res: any) {
   const queryRaw =
     req.method === 'GET' ? req.query?.q ?? req.query?.query : req.body?.query ?? req.body?.q;
   const langRaw = req.method === 'GET' ? req.query?.language : req.body?.language;
+  const modeRaw = req.method === 'GET' ? req.query?.mode : req.body?.mode;
   const language: 'ar' | 'en' = langRaw === 'en' ? 'en' : 'ar';
 
   const policy = await enforceDeviceAndFeaturePolicy({
@@ -27,10 +32,11 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
-    const result = await searchEmbeddableYouTubeTracks({
-      query: typeof queryRaw === 'string' ? queryRaw : '',
-      language,
-    });
+    const cleanQuery = typeof queryRaw === 'string' ? queryRaw : '';
+    const result =
+      modeRaw === 'audio' || modeRaw === 'music'
+        ? await searchMusicTracks({ query: cleanQuery, language })
+        : await searchEmbeddableYouTubeTracks({ query: cleanQuery, language });
     res.status(200).json(result);
   } catch (err: unknown) {
     if (err instanceof YouTubeSearchError) {

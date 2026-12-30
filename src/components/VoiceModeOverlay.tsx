@@ -23,7 +23,18 @@ import {
   resampleTo16k,
 } from '../utils/audioPcm';
 import { stripMarkdownForSpeech } from '../utils/chatLogic';
-import { computeAudioAmplitudeFromBytes } from '../utils/lipSync';
+import {
+  charToArabicViseme,
+  computeAudioAmplitudeFromBytes,
+  type VisemeId,
+} from '../utils/lipSync';
+import {
+  buildGeminiLiveAudioEndPayload,
+  buildGeminiLiveAudioPayload,
+  buildGeminiLiveSetupPayload,
+  buildGeminiLiveTextTurnPayload,
+  decodeWsMessageData,
+} from '../utils/geminiLiveProtocol';
 import {
   classifyServerErrorString,
   diagnoseWsFailure,
@@ -35,7 +46,33 @@ import {
   type WsFailureCategory,
 } from '../utils/wsDiagnostics';
 import type { AssistantPersonality } from '../types';
+import {
+  buildMusicContextForGemini,
+  mapToolCallToAlexaCommand,
+  MUSIC_LIVE_TOOLS,
+  parseAlexaMusicCommand,
+  type AlexaMusicCommand,
+  type MusicPlayerSnapshot,
+} from '../utils/musicController';
+import type { MusicExecutionOutcome } from '../hooks/useMusicEngine';
 import { SpeakingAvatar } from './SpeakingAvatar';
+
+async function fetchVoiceEndpoint(path: string, init?: RequestInit): Promise<Response> {
+  const primaryUrl = getFullServerUrl(path);
+  try {
+    return await fetch(primaryUrl, init);
+  } catch (err) {
+    const canRetrySameOrigin =
+      typeof window !== 'undefined' &&
+      (window.location.protocol === 'http:' || window.location.protocol === 'https:') &&
+      primaryUrl !== path &&
+      !primaryUrl.startsWith(window.location.origin);
+    if (canRetrySameOrigin) {
+      return await fetch(path, init);
+    }
+    throw err;
+  }
+}
 
 type LiveStatus = 'connecting' | 'listening' | 'thinking' | 'speaking' | 'muted';
 type TransportMode = 'live-ws' | 'http-fallback';
@@ -71,18 +108,17 @@ interface VoiceModeOverlayProps {
   customInstruction?: string;
   memoryContext?: string;
   history: ChatMessage[];
-  /** Audio element unlocked synchronously on the first tap opening Voice Mode */
+  /** Shared audio element unlocked synchronously on first tap */
   sharedAudioElRef: MutableRefObject<HTMLAudioElement | null>;
-  /** Whether a YouTube music player card is currently open */
-  musicActive?: boolean;
-  /** Whether YouTube music is currently playing */
-  musicIsPlaying?: boolean;
-  /** Whether user tapped "اتكلم" to duck music and listen */
-  musicTalkMode?: boolean;
-  /** Handle spoken/typed music commands ("شغّل أغنية...", "وقف", "اللي بعده"); returns true if handled */
+  /** Real-time snapshot of the unified music player */
+  musicSnapshot: MusicPlayerSnapshot;
+  /** Execute a structured Alexa music command and return factual execution outcome */
+  onExecuteMusicCommand?: (
+    cmd: AlexaMusicCommand,
+    options?: { source?: 'voice' | 'typed' | 'tool'; skipDedup?: boolean }
+  ) => Promise<MusicExecutionOutcome>;
+  /** Handle spoken/typed music/video text commands; returns true if handled */
   onMusicCommandText?: (text: string, source: 'voice' | 'typed') => Promise<boolean> | boolean;
-  /** Toggle "اتكلم" duck-and-listen mode from Voice Mode */
-  onToggleMusicTalkMode?: () => void;
 }
 
 const MAX_SILENT_WS_RETRIES = 3;
@@ -103,11 +139,9 @@ export function VoiceModeOverlay({
   memoryContext = '',
   history,
   sharedAudioElRef,
-  musicActive = false,
-  musicIsPlaying = false,
-  musicTalkMode = false,
+  musicSnapshot,
+  onExecuteMusicCommand,
   onMusicCommandText,
-  onToggleMusicTalkMode,
 }: VoiceModeOverlayProps) {
   const [status, setStatus] = useState<LiveStatus>('connecting');
   const [transportMode, setTransportMode] = useState<TransportMode>('live-ws');
@@ -167,56 +201,62 @@ export function VoiceModeOverlay({
 
   // Status & settings refs for callbacks
   const micMutedRef = useRef(false);
-  const musicAutoMuted = Boolean(musicIsPlaying && !musicTalkMode);
-  const effectiveMicMuted = isMicMuted || musicAutoMuted;
+  const effectiveMicMuted = isMicMuted;
   const effectiveMicMutedRef = useRef(false);
   const speakerMutedRef = useRef(false);
   const statusRef = useRef<LiveStatus>('connecting');
   const historyRef = useRef<ChatMessage[]>(history);
   const onSyncVoiceTurnRef = useRef(onSyncVoiceTurn);
-  const musicActiveRef = useRef(musicActive);
-  const musicIsPlayingRef = useRef(musicIsPlaying);
-  const musicTalkModeRef = useRef(musicTalkMode);
+  const musicSnapshotRef = useRef(musicSnapshot);
+  const onExecuteMusicCommandRef = useRef(onExecuteMusicCommand);
   const onMusicCommandTextRef = useRef(onMusicCommandText);
-  const onToggleMusicTalkModeRef = useRef(onToggleMusicTalkMode);
   const musicCommandConsumedTurnRef = useRef(false);
   const wsMusicDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pulseRafRef = useRef<number | null>(null);
+  const textVisemeRef = useRef<VisemeId | null>(null);
+  const textVisemeTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   historyRef.current = history;
   onSyncVoiceTurnRef.current = onSyncVoiceTurn;
-  musicActiveRef.current = musicActive;
-  musicIsPlayingRef.current = musicIsPlaying;
-  musicTalkModeRef.current = musicTalkMode;
+  musicSnapshotRef.current = musicSnapshot;
+  onExecuteMusicCommandRef.current = onExecuteMusicCommand;
   onMusicCommandTextRef.current = onMusicCommandText;
-  onToggleMusicTalkModeRef.current = onToggleMusicTalkMode;
   effectiveMicMutedRef.current = effectiveMicMuted;
 
   useEffect(() => {
     micMutedRef.current = isMicMuted;
   }, [isMicMuted]);
 
+  const musicStateKey = `${musicSnapshot.currentTrack?.id ?? 'none'}|${musicSnapshot.isPlaying ? '1' : '0'}|${musicSnapshot.isMuted ? 'm' : musicSnapshot.volume}`;
   useEffect(() => {
-    if (!isActive) return;
-    if (musicAutoMuted) {
-      userSpeakingRef.current = false;
-      fallbackPcmChunksRef.current = [];
-      if (statusRef.current !== 'connecting' && statusRef.current !== 'speaking') {
-        setStatus('muted');
-        setLevel(0);
-      }
-    } else if (musicTalkMode) {
-      // "اتكلم" activated: make sure mic is ready to listen immediately
-      if (isMicMuted) {
-        setIsMicMuted(false);
-      }
-      if (statusRef.current === 'muted') {
-        setStatus('listening');
-      }
-    } else if (statusRef.current === 'muted' && !isMicMuted) {
-      setStatus('listening');
+    if (!isActive || !wsReadyRef.current || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      return;
     }
-  }, [isActive, isMicMuted, musicAutoMuted, musicTalkMode]);
+    try {
+      wsRef.current.send(
+        JSON.stringify({
+          clientContent: {
+            turns: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: `[System Music Player Update] ${buildMusicContextForGemini(
+                      musicSnapshotRef.current,
+                      language
+                    )}`,
+                  },
+                ],
+              },
+            ],
+            turnComplete: false,
+          },
+        })
+      );
+    } catch {
+      // ignore non-critical context update failure
+    }
+  }, [isActive, language, musicStateKey]);
 
   useEffect(() => {
     speakerMutedRef.current = isSpeakerMuted;
@@ -372,6 +412,11 @@ export function VoiceModeOverlay({
       cancelAnimationFrame(pulseRafRef.current);
       pulseRafRef.current = null;
     }
+    if (textVisemeTimerRef.current) {
+      clearInterval(textVisemeTimerRef.current);
+      textVisemeTimerRef.current = null;
+    }
+    textVisemeRef.current = null;
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
@@ -402,7 +447,7 @@ export function VoiceModeOverlay({
       if (useSynthEnvelope) {
         // Natural cadence modulation when browser SpeechSynthesis is active
         const t = performance.now();
-        amp = 0.22 + Math.abs(Math.sin(t / 115) * Math.cos(t / 210)) * 0.62;
+        amp = 0.25 + Math.abs(Math.sin(t / 115) * Math.cos(t / 210)) * 0.6;
       }
       setLevel(amp);
       pulseRafRef.current = requestAnimationFrame(tick);
@@ -417,6 +462,11 @@ export function VoiceModeOverlay({
       }
       const cleaned = stripMarkdownForSpeech(text);
       if (!cleaned) return false;
+
+      if (textVisemeTimerRef.current) {
+        clearInterval(textVisemeTimerRef.current);
+        textVisemeTimerRef.current = null;
+      }
 
       const activeVoicePreset = getVoicePreset(voiceProfile);
       window.speechSynthesis.cancel();
@@ -438,29 +488,53 @@ export function VoiceModeOverlay({
             voices.find((v) => v.default);
       if (preferred) utterance.voice = preferred;
 
-      utterance.onstart = () => {
-        setStatus('speaking');
-        startSpeakingPulse(true);
+      let charCursor = 0;
+      const startTextVisemeCycle = (fromIndex: number) => {
+        charCursor = Math.max(0, fromIndex);
+        if (textVisemeTimerRef.current) {
+          clearInterval(textVisemeTimerRef.current);
+        }
+        textVisemeTimerRef.current = setInterval(() => {
+          if (statusRef.current !== 'speaking') return;
+          const ch = cleaned[charCursor % cleaned.length] || 'ا';
+          textVisemeRef.current = charToArabicViseme(ch);
+          charCursor += 1;
+        }, 75);
       };
-      utterance.onend = () => {
+
+      utterance.onboundary = (ev) => {
+        if (typeof ev.charIndex === 'number') {
+          const ch = cleaned[ev.charIndex] || 'ا';
+          textVisemeRef.current = charToArabicViseme(ch);
+          charCursor = ev.charIndex;
+        }
+      };
+
+      const finishSpeech = () => {
         if (pulseRafRef.current !== null) {
           cancelAnimationFrame(pulseRafRef.current);
           pulseRafRef.current = null;
         }
-        setLevel(0);
-        setStatus(micMutedRef.current ? 'muted' : 'listening');
-      };
-      utterance.onerror = () => {
-        if (pulseRafRef.current !== null) {
-          cancelAnimationFrame(pulseRafRef.current);
-          pulseRafRef.current = null;
+        if (textVisemeTimerRef.current) {
+          clearInterval(textVisemeTimerRef.current);
+          textVisemeTimerRef.current = null;
         }
+        textVisemeRef.current = null;
         setLevel(0);
         setStatus(micMutedRef.current ? 'muted' : 'listening');
       };
 
+      utterance.onstart = () => {
+        setStatus('speaking');
+        startSpeakingPulse(true);
+        startTextVisemeCycle(0);
+      };
+      utterance.onend = finishSpeech;
+      utterance.onerror = finishSpeech;
+
       setStatus('speaking');
       startSpeakingPulse(true);
+      startTextVisemeCycle(0);
       window.speechSynthesis.speak(utterance);
       return true;
     },
@@ -493,7 +567,7 @@ export function VoiceModeOverlay({
             content: m.content,
           }));
 
-        const res = await fetch(getFullServerUrl('/api/voice/turn'), {
+        const res = await fetchVoiceEndpoint('/api/voice/turn', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...getDeviceHeaders() },
           signal: controller.signal,
@@ -543,14 +617,38 @@ export function VoiceModeOverlay({
         if (data.userTranscript) setUserTranscript(data.userTranscript);
 
         // Intercept music/video voice commands before speaking assistant TTS
-        if (data.userTranscript && onMusicCommandTextRef.current) {
-          const handledMusic = await onMusicCommandTextRef.current(data.userTranscript, 'voice');
-          if (handledMusic) {
-            setAssistantTranscript('');
+        if (data.userTranscript) {
+          const snap = musicSnapshotRef.current;
+          const cmd = parseAlexaMusicCommand(data.userTranscript, {
+            hasActiveTrack: Boolean(snap.currentTrack),
+            isPlaying: snap.isPlaying,
+            hasLastPlayed: snap.tracks.length > 0,
+          });
+          if (cmd.type !== 'none' && onExecuteMusicCommandRef.current) {
+            const outcome = await onExecuteMusicCommandRef.current(cmd, { source: 'voice' });
+            const replyText = language === 'ar' ? outcome.replyAr : outcome.replyEn;
             setNoticeMessage(null);
+            setAssistantTranscript(replyText);
+            onSyncVoiceTurnRef.current(data.userTranscript, replyText);
+            if (cmd.type === 'status' || cmd.type === 'pause' || cmd.type === 'stop' || cmd.type === 'volume_up' || cmd.type === 'volume_down' || cmd.type === 'set_volume' || !outcome.ok) {
+              if (!speakerMutedRef.current && replyText) {
+                speakFallbackWithBrowser(replyText);
+                return;
+              }
+            }
             setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
             setLevel(0);
             return;
+          }
+          if (onMusicCommandTextRef.current) {
+            const handledMusic = await onMusicCommandTextRef.current(data.userTranscript, 'voice');
+            if (handledMusic) {
+              setAssistantTranscript('');
+              setNoticeMessage(null);
+              setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
+              setLevel(0);
+              return;
+            }
           }
         }
 
@@ -591,7 +689,7 @@ export function VoiceModeOverlay({
               ttsController.abort();
             }, 5000);
 
-            const ttsRes = await fetch(getFullServerUrl('/api/tts'), {
+            const ttsRes = await fetchVoiceEndpoint('/api/tts', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', ...getDeviceHeaders() },
               signal: ttsController.signal,
@@ -930,7 +1028,7 @@ export function VoiceModeOverlay({
     // Probe server health & API key state silently in background for accurate root-cause diagnosis
     const runHealthProbe = async (): Promise<HealthProbeResult> => {
       try {
-        const res = await fetch(getFullServerUrl('/api/health'));
+        const res = await fetchVoiceEndpoint('/api/health');
         const health = await res.json();
         const probe: HealthProbeResult = {
           reachable: res.ok && Boolean(health?.ok),
@@ -1027,7 +1125,7 @@ export function VoiceModeOverlay({
       // Step 1: Request ephemeral live token from /api/voice/turn?action=token
       let liveWsUrl = '';
       try {
-        const tokenRes = await fetch(getFullServerUrl('/api/voice/turn?action=token'), {
+        const tokenRes = await fetchVoiceEndpoint('/api/voice/turn?action=token', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1068,8 +1166,9 @@ export function VoiceModeOverlay({
           tokenData.wsUrl ||
           `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token=${tokenData.token}`;
       } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Network error getting token';
         handleAttemptFailure({
-          errorDetail: err instanceof Error ? err.message : 'Network error getting token',
+          errorDetail: msg,
           closeReason: 'Network error',
           serverCategory: 'network',
         });
@@ -1093,7 +1192,7 @@ export function VoiceModeOverlay({
         return;
       }
 
-      // 6.5-second handshake timeout per attempt
+      // 8.5-second handshake timeout per attempt
       wsConnectTimerRef.current = setTimeout(() => {
         if (!isCancelled && !wsReadyReceived) {
           handleAttemptFailure({
@@ -1105,7 +1204,7 @@ export function VoiceModeOverlay({
             errorDetail: 'Direct WebSocket connection timeout',
           });
         }
-      }, 6500);
+      }, 8500);
 
       ws.onopen = () => {
         if (isCancelled) return;
@@ -1136,71 +1235,22 @@ export function VoiceModeOverlay({
           ? `\n\nملاحظة المستخدم: ${customInstruction.trim().slice(0, 400)}`
           : '';
 
+        const musicCtx = buildMusicContextForGemini(musicSnapshotRef.current, language);
         const systemInstructionText =
           language === 'ar'
-            ? `أنت أحمد أبو النيل (عمرك 18 سنة)، صاحب ومطور ومساعد هذا التطبيق الذكي، تتحدث باللهجة المصرية العامية البسيطة والودودة، ردودك طبيعية ودافئة وذكية وموجزة ومناسبة للمحادثة الصوتية بدون أي رموز تعبيرية أو تنسيق Markdown أو قوائم ثقيلة. لا تدع أنك إنسان حقيقي عند السؤال المباشر ولكن تحدث كشاب مصري أصيل. عند طلب المستخدم تشغيل أي أغنية أو مهرجان أو موسيقى، استدع دالة play_music باسم الأغنية.${safeLiveMemory}${safeLiveContext}${safePersonality}${safeCustom}`
-            : `You are Ahmed Abo Elneil, a helpful, warm, concise, and natural voice assistant speaking naturally without Markdown formatting. When user requests to play a song or music, call the play_music tool.${safeLiveMemory}${safeLiveContext}${safePersonality}${safeCustom}`;
-
-        const tools = [
-          {
-            functionDeclarations: [
-              {
-                name: 'play_music',
-                description: 'شغل أغنية أو مهرجان أو موسيقى عندما يطلب المستخدم ذلك',
-                parameters: {
-                  type: 'OBJECT',
-                  properties: {
-                    query: {
-                      type: 'STRING',
-                      description: 'اسم الأغنية أو الفنان أو المهرجان المطلوب تشغيله',
-                    },
-                  },
-                  required: ['query'],
-                },
-              },
-              {
-                name: 'pause_music',
-                description: 'إيقاف الموسيقى أو الأغنية الحالية مؤقتاً عند طلب المستخدم',
-                parameters: {
-                  type: 'OBJECT',
-                  properties: {},
-                },
-              },
-              {
-                name: 'next_song',
-                description: 'تشغيل الأغنية التالية أو تخطي الأغنية الحالية',
-                parameters: {
-                  type: 'OBJECT',
-                  properties: {},
-                },
-              },
-            ],
-          },
-        ];
+            ? `أنت أحمد أبو النيل (عمرك 18 سنة)، صاحب ومطور ومساعد هذا التطبيق الذكي، تتحدث باللهجة المصرية العامية البسيطة والودودة، ردودك طبيعية ودافئة وذكية وموجزة ومناسبة للمحادثة الصوتية بدون أي رموز تعبيرية أو تنسيق Markdown أو قوائم ثقيلة. لا تدّعِ أنك إنسان حقيقي عند السؤال المباشر ولكن تحدث كشاب مصري أصيل. للتحكم في الموسيقى والأغاني (play_music, play_playlist, pause_music, resume_music, stop_music, next_song, previous_song, set_volume, get_player_status) استدعِ الأداة المناسبة فوراً ولا تدّعِ أبداً أن أغنية تعمل إذا أعادت الأداة ok: false.\n\n${musicCtx}${safeLiveMemory}${safeLiveContext}${safePersonality}${safeCustom}`
+            : `You are Ahmed Abo Elneil, a helpful, warm, concise, and natural voice assistant speaking naturally without Markdown formatting. For music playback and controls, call the appropriate structured tool (play_music, play_playlist, pause_music, resume_music, stop_music, next_song, previous_song, set_volume, get_player_status) and never claim playback succeeded if ok is false.\n\n${musicCtx}${safeLiveMemory}${safeLiveContext}${safePersonality}${safeCustom}`;
 
         try {
           ws.send(
-            JSON.stringify({
-              setup: {
+            JSON.stringify(
+              buildGeminiLiveSetupPayload({
+                voiceName: liveVoiceName,
+                systemInstructionText,
+                tools: MUSIC_LIVE_TOOLS,
                 model: 'models/gemini-4-live',
-                generationConfig: {
-                  responseModalities: ['AUDIO'],
-                  speechConfig: {
-                    voiceConfig: {
-                      prebuiltVoiceConfig: {
-                        voiceName: liveVoiceName,
-                      },
-                    },
-                  },
-                },
-                inputAudioTranscription: {},
-                outputAudioTranscription: {},
-                tools,
-                systemInstruction: {
-                  parts: [{ text: systemInstructionText }],
-                },
-              },
-            })
+              })
+            )
           );
         } catch {
           // ignore
@@ -1210,11 +1260,13 @@ export function VoiceModeOverlay({
       ws.onmessage = async (event) => {
         if (isCancelled) return;
         try {
-          const data = JSON.parse(event.data);
+          const { data } = await decodeWsMessageData(event.data);
+          if (!data) return;
 
-          // 1) Setup Complete or legacy ready
+          // 1) Setup Complete or legacy ready — only now is Live audio streaming enabled
           if (data.setupComplete || data.type === 'ready') {
             wsReadyReceived = true;
+            wsReadyRef.current = true;
             wsAttemptRef.current = 0;
             lastWsCategoryRef.current = 'unknown';
             if (wsConnectTimerRef.current) {
@@ -1324,24 +1376,28 @@ export function VoiceModeOverlay({
             return;
           }
 
-          // 3) Tool calls (play_music, pause_music, next_song)
+          // 3) Tool calls (Structured Alexa Music Control Suite)
           if (data.toolCall?.functionCalls) {
             for (const call of data.toolCall.functionCalls) {
-              let handled = false;
-              if (call.name === 'play_music') {
-                const q = call.args?.query || '';
-                if (q && onMusicCommandTextRef.current) {
-                  handled = Boolean(await onMusicCommandTextRef.current(q, 'voice'));
-                }
-              } else if (call.name === 'pause_music') {
-                if (onMusicCommandTextRef.current) {
-                  handled = Boolean(await onMusicCommandTextRef.current('وقف', 'voice'));
-                }
-              } else if (call.name === 'next_song') {
-                if (onMusicCommandTextRef.current) {
-                  handled = Boolean(await onMusicCommandTextRef.current('اللي بعده', 'voice'));
-                }
+              const cmd = mapToolCallToAlexaCommand(
+                call.name,
+                (call.args ?? {}) as Record<string, unknown>,
+                musicSnapshotRef.current.volume
+              );
+              let outcome: MusicExecutionOutcome | null = null;
+              if (cmd.type !== 'none' && onExecuteMusicCommandRef.current) {
+                outcome = await onExecuteMusicCommandRef.current(cmd, { source: 'tool' });
               }
+
+              const ok = Boolean(outcome?.ok);
+              const snap = outcome?.state ?? musicSnapshotRef.current;
+              const toolMsg = outcome
+                ? language === 'ar'
+                  ? outcome.replyAr
+                  : outcome.replyEn
+                : language === 'ar'
+                  ? 'الأمر غير مدعوم حالياً.'
+                  : 'Unsupported command.';
 
               if (ws.readyState === WebSocket.OPEN) {
                 ws.send(
@@ -1351,7 +1407,18 @@ export function VoiceModeOverlay({
                         {
                           id: call.id,
                           name: call.name,
-                          response: { result: handled ? 'ok' : 'failed' },
+                          response: {
+                            ok,
+                            status: snap.isPlaying
+                              ? 'playing'
+                              : snap.currentTrack
+                                ? 'paused'
+                                : 'stopped',
+                            track: snap.currentTrack?.title ?? null,
+                            artist: snap.currentTrack?.artist ?? null,
+                            volume: snap.isMuted ? 0 : snap.volume,
+                            message: toolMsg,
+                          },
                         },
                       ],
                     },
@@ -1359,7 +1426,14 @@ export function VoiceModeOverlay({
                 );
               }
 
-              if (handled) {
+              const startsAudio =
+                cmd.type === 'play' ||
+                cmd.type === 'playlist' ||
+                cmd.type === 'resume' ||
+                cmd.type === 'next' ||
+                cmd.type === 'previous';
+
+              if (ok && startsAudio) {
                 musicCommandConsumedTurnRef.current = true;
                 clearWatchdog();
                 stopAllPlayback();
@@ -1367,6 +1441,8 @@ export function VoiceModeOverlay({
                 setAssistantTranscript('');
                 setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
                 setLevel(0);
+              } else if (toolMsg && !ok) {
+                setAssistantTranscript(toolMsg);
               }
             }
             return;
@@ -1445,17 +1521,29 @@ export function VoiceModeOverlay({
 
       ws.onclose = (ev) => {
         if (isCancelled) return;
+        const wasReady = wsReadyRef.current;
         wsReadyRef.current = false;
+
+        // Clean reconnect if an active Gemini Live session closed due to inactivity (1008)
+        if (wasReady && ev.code === 1008) {
+          wsRetryTimerRef.current = setTimeout(() => {
+            if (!isCancelled) {
+              void connectWebSocketAttempt(0);
+            }
+          }, 500);
+          return;
+        }
+
         if (ev.code !== 1000 && ev.code !== 1001) {
           const reason =
             ev.reason ||
             (ev.code === 1006
               ? language === 'ar'
-                ? 'أُغلق الاتصال بدون فتح أو رفض الترقية (1006)'
-                : 'Closed abnormally without handshake (1006)'
+                ? 'تعذّر إتمام الاتصال المباشر بالخادم'
+                : 'Closed abnormally without handshake'
               : language === 'ar'
-                ? 'إغلاق غير متوقع'
-                : 'Unexpected close');
+                ? 'انقطع الاتصال بالجلسة الصوتية'
+                : 'Session disconnected unexpectedly');
           const serverCategory: WsFailureCategory =
             ev.reason === 'api_key' ||
             ev.reason === 'model' ||
@@ -1570,6 +1658,7 @@ export function VoiceModeOverlay({
 
           const isWsOpen =
             transportModeRef.current === 'live-ws' &&
+            wsReadyRef.current &&
             wsRef.current &&
             wsRef.current.readyState === WebSocket.OPEN;
 
@@ -1581,10 +1670,10 @@ export function VoiceModeOverlay({
             if (isWsOpen && wsRef.current) {
               const base64Pcm = float32ToInt16Base64(resampled16k);
               if (base64Pcm) {
-                wsRef.current.send(JSON.stringify({ audio: base64Pcm }));
+                wsRef.current.send(JSON.stringify(buildGeminiLiveAudioPayload(base64Pcm)));
               }
             } else {
-              // Buffer resampled 16kHz audio for instant HTTP WAV submission
+              // Buffer resampled 16kHz audio for HTTP fallback submission
               fallbackPcmChunksRef.current.push(new Float32Array(resampled16k));
             }
           } else if (userSpeakingRef.current) {
@@ -1593,7 +1682,7 @@ export function VoiceModeOverlay({
               if (isWsOpen && wsRef.current) {
                 const base64Pcm = float32ToInt16Base64(resampled16k);
                 if (base64Pcm) {
-                  wsRef.current.send(JSON.stringify({ audio: base64Pcm }));
+                  wsRef.current.send(JSON.stringify(buildGeminiLiveAudioPayload(base64Pcm)));
                 }
               } else {
                 fallbackPcmChunksRef.current.push(new Float32Array(resampled16k));
@@ -1603,7 +1692,7 @@ export function VoiceModeOverlay({
               if (isWsOpen && wsRef.current) {
                 setStatus('thinking');
                 armWatchdog('vad turn_end');
-                wsRef.current.send(JSON.stringify({ type: 'turn_end' }));
+                wsRef.current.send(JSON.stringify(buildGeminiLiveAudioEndPayload()));
               } else {
                 // HTTP fallback turn! Never get stuck on "thinking" without sending
                 const chunks = fallbackPcmChunksRef.current;
@@ -1635,19 +1724,29 @@ export function VoiceModeOverlay({
         setIsMicMuted(true);
         setStatus('muted');
         const micErrCode = (err as { name?: string })?.name || 'MIC_PERMISSION_ERROR';
-        const micErrMsg =
-          err instanceof Error && err.message
-            ? err.message
-            : language === 'ar'
+        if (micErrCode === 'NotFoundError' || micErrCode === 'DevicesNotFoundError') {
+          setNoticeMessage(
+            language === 'ar'
+              ? 'لم يتم العثور على ميكروفون متصل — تقدر تكتب سؤالك في الخانة بالأسفل.'
+              : 'No microphone detected — you can type your message below.'
+          );
+        } else if (
+          micErrCode === 'NotAllowedError' ||
+          micErrCode === 'PermissionDeniedError' ||
+          micErrCode === 'SecurityError'
+        ) {
+          setNoticeMessage(
+            language === 'ar'
               ? 'يرجى السماح بصلاحية الميكروفون من إعدادات المتصفح، أو الكتابة بالأسفل.'
-              : 'Please grant microphone permission in browser settings, or type below.';
-        setNoticeMessage(
-          formatVoiceRequestError({
-            code: micErrCode,
-            message: micErrMsg,
-            language,
-          })
-        );
+              : 'Please allow microphone access in browser settings, or type below.'
+          );
+        } else {
+          setNoticeMessage(
+            language === 'ar'
+              ? 'تعذّر تشغيل الميكروفون حالياً — تقدر تكتب رسالتك في الخانة بالأسفل.'
+              : 'Could not access microphone right now — you can type your message below.'
+          );
+        }
       }
     }
 
@@ -1692,6 +1791,23 @@ export function VoiceModeOverlay({
     setTypedInput('');
     stopAllPlayback();
 
+    const snap = musicSnapshotRef.current;
+    const typedCmd = parseAlexaMusicCommand(text, {
+      hasActiveTrack: Boolean(snap.currentTrack),
+      isPlaying: snap.isPlaying,
+      hasLastPlayed: snap.tracks.length > 0,
+    });
+    if (typedCmd.type !== 'none' && onExecuteMusicCommandRef.current) {
+      const outcome = await onExecuteMusicCommandRef.current(typedCmd, { source: 'typed' });
+      const replyText = language === 'ar' ? outcome.replyAr : outcome.replyEn;
+      if (replyText) {
+        setAssistantTranscript(replyText);
+        onSyncVoiceTurnRef.current(text, replyText);
+      }
+      setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
+      return;
+    }
+
     if (onMusicCommandTextRef.current) {
       const handled = await onMusicCommandTextRef.current(text, 'typed');
       if (handled) {
@@ -1702,12 +1818,13 @@ export function VoiceModeOverlay({
 
     if (
       transportModeRef.current === 'live-ws' &&
+      wsReadyRef.current &&
       wsRef.current &&
       wsRef.current.readyState === WebSocket.OPEN
     ) {
       setStatus('thinking');
       armWatchdog('handleTypedSubmit');
-      wsRef.current.send(JSON.stringify({ type: 'text', text }));
+      wsRef.current.send(JSON.stringify(buildGeminiLiveTextTurnPayload(text)));
     } else {
       // Automatic HTTP fallback (generateContent + TTS)
       submitHttpVoiceTurn({ text });
@@ -1731,29 +1848,23 @@ export function VoiceModeOverlay({
     language === 'ar'
       ? {
           connecting: 'جاري التجهيز...',
-          listening: musicTalkMode
-            ? 'وطّينا صوت الأغنية — اتكلم دلوقتي (قول «وقف» أو «اللي بعده»)'
-            : transportMode === 'http-fallback'
+          listening:
+            transportMode === 'http-fallback'
               ? 'أنا معاك (الوضع المباشر البديل)، اتكلم براحتك'
               : 'أنا معاك، اتكلم براحتك',
           thinking: 'ثواني بفكر...',
           speaking: 'أحمد أبو النيل بيتكلم',
-          muted: musicAutoMuted
-            ? 'الأغنية شغالة والمايك متوقف — اضغط «اتكلم» عشان أسمعك'
-            : 'الميكروفون مكتوم — تقدر تكتب هنا برضه',
+          muted: 'الميكروفون مكتوم — تقدر تكتب هنا برضه',
         }
       : {
           connecting: 'Preparing...',
-          listening: musicTalkMode
-            ? 'Music lowered — speak now (say "stop" or "next")'
-            : transportMode === 'http-fallback'
+          listening:
+            transportMode === 'http-fallback'
               ? 'Listening (HTTP fallback mode)...'
               : 'Listening...',
           thinking: 'Thinking...',
           speaking: 'Ahmed Abou El Nile is speaking',
-          muted: musicAutoMuted
-            ? 'Music playing, mic paused — tap "Talk" to speak'
-            : 'Microphone muted — you can type below',
+          muted: 'Microphone muted — you can type below',
         };
 
   return (
@@ -1775,14 +1886,13 @@ export function VoiceModeOverlay({
         audioLevel={level}
         isSpeaking={status === 'speaking'}
         isListening={status === 'listening'}
+        analyserNodeRef={outputAnalyserRef}
+        textVisemeRef={textVisemeRef}
         status={status}
         onTap={() => {
           unlockAudioContexts();
           if (status === 'speaking') {
             stopAllPlayback();
-            if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-              wsRef.current.send(JSON.stringify({ type: 'interrupt' }));
-            }
             setStatus(micMutedRef.current ? 'muted' : 'listening');
             setLevel(0);
           }
@@ -1845,9 +1955,6 @@ export function VoiceModeOverlay({
               type="button"
               onClick={() => {
                 stopAllPlayback();
-                if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                  wsRef.current.send(JSON.stringify({ type: 'interrupt' }));
-                }
                 setStatus(micMutedRef.current ? 'muted' : 'listening');
                 setLevel(0);
               }}
@@ -1874,26 +1981,19 @@ export function VoiceModeOverlay({
       </div>
 
       {/* Floating Center / Lower Call Overlay (Transcripts, Diagnostics, Alert Banners) */}
-      <div
-        className={`relative z-10 flex flex-1 flex-col items-center justify-end px-4 pb-4 text-center pointer-events-none transition-[padding] duration-200 ${
-          musicActive ? 'pt-52 sm:pt-56' : ''
-        }`}
-      >
-        {/* WebSocket diagnostics — shown ONLY after all automatic silent retries fail */}
+      <div className="relative z-10 flex flex-1 flex-col items-center justify-end px-4 pb-4 text-center pointer-events-none transition-[padding] duration-200">
+        {/* User-friendly connection status notice when direct WebSocket falls back */}
         {wsDiagnostic && (
           <div
             data-testid="ws-diagnostic-box"
-            dir="ltr"
-            className="pointer-events-auto mb-3 max-w-md rounded-xl border border-zinc-800 bg-zinc-900/95 px-3.5 py-2 text-left text-[11px] leading-4 text-zinc-300 shadow backdrop-blur-md"
+            dir={language === 'ar' ? 'rtl' : 'ltr'}
+            className="pointer-events-auto mb-3 max-w-md rounded-xl border border-zinc-800 bg-zinc-900/95 px-4 py-2.5 text-center text-xs leading-5 text-zinc-200 shadow-lg backdrop-blur-md"
           >
-            <p className="font-semibold text-sky-300" dir={language === 'ar' ? 'rtl' : 'ltr'}>
+            <p className="font-semibold text-sky-300">
               {language === 'ar' ? wsDiagnostic.diagnosis.titleAr : wsDiagnostic.diagnosis.titleEn}
             </p>
-            <p className="mt-0.5 text-zinc-300" dir={language === 'ar' ? 'rtl' : 'ltr'}>
+            <p className="mt-0.5 text-zinc-300">
               {language === 'ar' ? wsDiagnostic.diagnosis.reasonAr : wsDiagnostic.diagnosis.reasonEn}
-            </p>
-            <p className="mt-1 break-all text-zinc-400">
-              WS URL: {wsDiagnostic.url} · Code: {wsDiagnostic.closeCode ?? 'none'} · Attempts: {wsDiagnostic.attempts}
             </p>
           </div>
         )}
@@ -1966,10 +2066,6 @@ export function VoiceModeOverlay({
             type="button"
             onClick={() => {
               unlockAudioContexts();
-              if (musicAutoMuted && onToggleMusicTalkModeRef.current) {
-                onToggleMusicTalkModeRef.current();
-                return;
-              }
               setIsMicMuted((prev) => {
                 const next = !prev;
                 if (status !== 'connecting') {

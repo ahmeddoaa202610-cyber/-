@@ -1,22 +1,25 @@
 import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import {
   ArrowUp,
-  AudioLines,
   Brain,
   Camera,
   FileText,
   Image as ImageIcon,
+  Loader2,
   MessageSquare,
   Mic,
   MicOff,
   Plus,
+  Radio,
   Sparkles,
   Square,
+  Video,
   Wand2,
   X,
 } from 'lucide-react';
 import type { Attachment, ChatMessage, ComposerMode, ImageAspectRatio } from '../types';
 import { formatFileSize } from '../utils/chatLogic';
+import type { HandsFreeState } from '../utils/handsFreeVoice';
 import type { UiStrings } from '../utils/i18n';
 
 interface ComposerProps {
@@ -35,6 +38,10 @@ interface ComposerProps {
   onUploadImageToEdit: (file: File) => void;
   isRecording: boolean;
   onToggleRecording: () => void;
+  handsFreeActive?: boolean;
+  handsFreeState?: HandsFreeState;
+  handsFreeInterim?: string;
+  onToggleHandsFree?: () => void;
   onOpenVoiceMode: () => void;
   editingImage: ChatMessage | null;
   onCancelEditImage: () => void;
@@ -62,6 +69,10 @@ export function Composer({
   onUploadImageToEdit,
   isRecording,
   onToggleRecording,
+  handsFreeActive = false,
+  handsFreeState = 'off',
+  handsFreeInterim = '',
+  onToggleHandsFree,
   onOpenVoiceMode,
   editingImage,
   onCancelEditImage,
@@ -136,6 +147,59 @@ export function Composer({
 
   return (
     <div className={`w-full ${centered ? 'max-w-3xl' : 'mx-auto max-w-3xl px-3 sm:px-4'}`}>
+      {/* Hands-free "أحمد، اسمعني" Active Listening Bar or Trigger */}
+      {onToggleHandsFree && (
+        <div className="mb-2 flex items-center justify-between gap-2">
+          {handsFreeActive ? (
+            <div
+              data-testid="hands-free-bar"
+              className="flex w-full items-center justify-between gap-2 rounded-2xl border border-emerald-500/45 bg-emerald-950/90 px-3 py-1.5 text-xs text-white shadow-sm backdrop-blur-md"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                {handsFreeState === 'processing' ? (
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin text-sky-300" />
+                ) : handsFreeState === 'paused_for_speech' ? (
+                  <MicOff className="h-4 w-4 shrink-0 text-amber-300" />
+                ) : (
+                  <Radio className="h-4 w-4 shrink-0 animate-pulse text-emerald-400" />
+                )}
+                <div className="min-w-0">
+                  <p className="truncate font-semibold">
+                    {handsFreeState === 'paused_for_speech'
+                      ? strings.handsFreePausedForSpeech
+                      : handsFreeState === 'processing'
+                        ? strings.handsFreeProcessing
+                        : strings.handsFreeListening}
+                  </p>
+                  {handsFreeInterim && (
+                    <p className="truncate text-[11px] text-emerald-200">{handsFreeInterim}</p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="hands-free-stop-btn"
+                onClick={onToggleHandsFree}
+                className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl bg-white px-3 py-1 text-xs font-semibold text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 whitespace-nowrap"
+              >
+                <Square className="h-3 w-3 fill-current text-red-600" />
+                <span>{strings.handsFreeStop}</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              data-testid="hands-free-toggle"
+              onClick={onToggleHandsFree}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-zinc-200/90 bg-white/95 px-3 py-1.5 text-xs font-semibold text-zinc-900 shadow-xs transition-colors hover:bg-zinc-100 dark:border-zinc-700/80 dark:bg-[#1C1C22]/95 dark:text-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap"
+            >
+              <Radio className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>{strings.handsFreeStart}</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Active Deep Think indicator chip */}
       {deepThink && mode === 'chat' && (
         <div
@@ -497,7 +561,7 @@ export function Composer({
           </button>
         ) : null}
 
-        {/* White circular Live Voice Mode button inside capsule */}
+        {/* White circular Face-to-Face Live Video/Voice Mode button inside capsule */}
         <button
           type="button"
           onClick={onOpenVoiceMode}
@@ -505,7 +569,7 @@ export function Composer({
           title={strings.voiceChatMode}
           className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-900 shadow-sm transition-colors hover:bg-zinc-100 active:scale-95"
         >
-          <AudioLines className="h-[18px] w-[18px]" />
+          <Video className="h-[18px] w-[18px]" />
         </button>
       </div>
     </div>

@@ -4,7 +4,9 @@ import {
   decodeHtmlEntities,
   filterEmbeddableTracks,
   isValidYouTubeVideoId,
+  resolvePlaylistQueries,
   searchEmbeddableYouTubeTracks,
+  searchMusicTracks,
   YouTubeSearchError,
 } from './youtubeSearch.ts';
 
@@ -112,4 +114,50 @@ test('searchEmbeddableYouTubeTracks calls YouTube Data API and returns embeddabl
   assert.equal(result.tracks.length, 1);
   assert.equal(result.tracks[0].videoId, 'trackPlay02');
   assert.equal(result.tracks[0].channelTitle, 'Oka & Ortega');
+});
+
+test('resolvePlaylistQueries handles both standard and normalized Arabic playlist moods', () => {
+  const calmTa = resolvePlaylistQueries('هادئة');
+  const calmHa = resolvePlaylistQueries('هادئه');
+  assert.equal(calmTa.playlistTitleAr, 'قائمة أغاني هادئة');
+  assert.equal(calmHa.playlistTitleAr, 'قائمة أغاني هادئة');
+  assert.ok(calmHa.queries.length >= 3);
+
+  const romantic = resolvePlaylistQueries('رومانسيه');
+  assert.equal(romantic.playlistTitleAr, 'قائمة أغاني رومانسية');
+
+  const hits = resolvePlaylistQueries('أحدث');
+  assert.equal(hits.playlistTitleAr, 'أحدث الأغاني الرائجة');
+});
+
+test('searchMusicTracks resolves playlist even when Audius fails and returns iTunes previews', async () => {
+  const fakeFetch = (async (url: string | URL) => {
+    const str = String(url);
+    if (str.includes('discoveryprovider.audius.co')) {
+      throw new Error('Simulated timeout');
+    }
+    return new Response(
+      JSON.stringify({
+        results: [
+          {
+            trackId: 12345,
+            trackName: 'Tamly Maak',
+            artistName: 'Amr Diab',
+            previewUrl: 'https://audio-ssl.itunes.apple.com/preview.m4a',
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  const result = await searchMusicTracks({
+    query: 'هادئه',
+    language: 'ar',
+    fetchImpl: fakeFetch,
+  });
+
+  assert.equal(result.playlistTitle, 'قائمة أغاني هادئة');
+  assert.ok(result.tracks.length >= 1);
+  assert.equal(result.tracks[0].source, 'itunes');
 });

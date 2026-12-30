@@ -42,6 +42,12 @@ export interface UiStrings {
   micStart: string;
   micStop: string;
   micUnsupported: string;
+  handsFreeStart: string;
+  handsFreeStop: string;
+  handsFreeListening: string;
+  handsFreePausedForSpeech: string;
+  handsFreeProcessing: string;
+  handsFreeUnsupported: string;
   voiceChatMode: string;
   voiceChatActive: string;
   attachFile: string;
@@ -205,6 +211,12 @@ const AR: UiStrings = {
   micStart: 'التحدث بالميكروفون',
   micStop: 'إيقاف التسجيل',
   micUnsupported: 'المتصفح الحالي لا يدعم تحويل الكلام إلى نص.',
+  handsFreeStart: 'أحمد، اسمعني',
+  handsFreeStop: 'إيقاف الاستماع',
+  handsFreeListening: 'جاري الاستماع إليك باستمرار...',
+  handsFreePausedForSpeech: 'الاستماع متوقف مؤقتاً أثناء كلام أحمد',
+  handsFreeProcessing: 'جاري تنفيذ طلبك...',
+  handsFreeUnsupported: 'الاستماع المستمر غير مدعوم أو لم يتم منح صلاحية الميكروفون.',
   voiceChatMode: 'محادثة صوتية',
   voiceChatActive: 'القراءة التلقائية مفعّلة',
   attachFile: 'إرفاق صورة أو ملف',
@@ -380,6 +392,12 @@ const EN: UiStrings = {
   micStart: 'Speak with microphone',
   micStop: 'Stop recording',
   micUnsupported: 'Speech recognition is not supported in this browser.',
+  handsFreeStart: 'Ahmed, listen',
+  handsFreeStop: 'Stop listening',
+  handsFreeListening: 'Listening continuously...',
+  handsFreePausedForSpeech: 'Paused while Ahmed speaks',
+  handsFreeProcessing: 'Processing your request...',
+  handsFreeUnsupported: 'Continuous listening is unsupported or microphone access was denied.',
   voiceChatMode: 'Voice Mode',
   voiceChatActive: 'Auto-read enabled',
   attachFile: 'Attach image or file',

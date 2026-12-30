@@ -1,23 +1,31 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback, type MutableRefObject } from 'react';
 import {
+  AHMED_PORTRAIT_LANDMARKS,
+  REST_VISEME_STATE,
   computeBlinkProgress,
   computeListeningPose,
-  computeSpeakingMouthState,
   computeSpeechGesture,
-  stepLipOpenness,
-  AHMED_PORTRAIT_LANDMARKS,
+  computeVisemeFromSpectrum,
+  stepVisemeState,
+  visemeIdToTarget,
+  type VisemeId,
+  type VisemeTarget,
 } from '../utils/lipSync';
 
 export const AHMED_LIVE_PORTRAIT_URL = '/assets/ahmed-live-portrait.png';
 export const AHMED_AVATAR_FALLBACK_URL = '/assets/ahmed-avatar.webp';
 
 export interface SpeakingAvatarProps {
-  /** Normalized audio output amplitude [0..1] driven by real Web Audio AnalyserNode when speaking */
+  /** Normalized audio output amplitude [0..1] driven by Web Audio AnalyserNode or speech synthesis */
   audioLevel: number;
   /** True only while assistant audio is actively playing */
   isSpeaking: boolean;
   /** True while listening or thinking */
   isListening?: boolean;
+  /** Live Web Audio AnalyserNode ref for zero-latency 60fps formant/viseme tracking */
+  analyserNodeRef?: MutableRefObject<AnalyserNode | null>;
+  /** Current active text-aligned viseme override (used when browser SpeechSynthesis runs) */
+  textVisemeRef?: MutableRefObject<VisemeId | null>;
   /** Call status */
   status?: 'connecting' | 'listening' | 'thinking' | 'speaking' | 'muted';
   /** Optional tap handler (e.g. interrupt speech / unlock audio) */
@@ -32,6 +40,8 @@ export function SpeakingAvatar({
   audioLevel,
   isSpeaking,
   isListening = false,
+  analyserNodeRef,
+  textVisemeRef,
   status = 'listening',
   onTap,
   ariaLabel,
@@ -44,10 +54,9 @@ export function SpeakingAvatar({
 
   const [imageReady, setImageReady] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
-  const [mouthOpenness, setMouthOpenness] = useState(0);
 
-  // References for 60fps render loop
-  const opennessRef = useRef(0);
+  // Refs updated every render without restarting the 60fps animation loop
+  const visemeStateRef = useRef<VisemeTarget>({ ...REST_VISEME_STATE });
   const targetLevelRef = useRef(0);
   const isSpeakingRef = useRef(false);
   const isListeningRef = useRef(false);
@@ -58,12 +67,16 @@ export function SpeakingAvatar({
   isListeningRef.current = isListening;
   statusRef.current = status;
 
+  // Pre-allocated FFT / time-domain buffers (zero GC allocation in 60fps loop)
+  const freqBufRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const timeBufRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+
   // Eye blinking state management
-  const nextBlinkTimeRef = useRef(performance.now() + 2500);
+  const nextBlinkTimeRef = useRef(performance.now() + 2400);
   const lastBlinkStartRef = useRef(0);
   const isDoubleBlinkRef = useRef(false);
 
-  // Load portrait image with fallback
+  // Load portrait image once with fallback
   useEffect(() => {
     let active = true;
     const img = new Image();
@@ -79,7 +92,6 @@ export function SpeakingAvatar({
 
     img.onerror = () => {
       if (!active) return;
-      // Fallback to secondary asset if needed
       const fallbackImg = new Image();
       fallbackImg.src = AHMED_AVATAR_FALLBACK_URL;
       fallbackImg.onload = () => {
@@ -98,12 +110,14 @@ export function SpeakingAvatar({
     };
   }, []);
 
-  // Main 60fps render & animation loop
+  // Main 60fps render & animation loop (mounted once when image is ready — zero React state churn!)
   useEffect(() => {
+    if (!imageReady) return;
+
     let rafId: number | null = null;
     let lastTs = performance.now();
 
-    const render = (now: number, openness: number) => {
+    const render = (now: number, vState: VisemeTarget) => {
       const canvas = canvasRef.current;
       const img = imgRef.current;
       if (!canvas || !img || !img.naturalWidth) return;
@@ -117,7 +131,7 @@ export function SpeakingAvatar({
       const timeSec = now / 1000;
       const timeMs = now;
 
-      // Handle eye blinking schedule
+      // Eye blinking schedule
       if (timeMs >= nextBlinkTimeRef.current && lastBlinkStartRef.current === 0) {
         lastBlinkStartRef.current = timeMs;
         isDoubleBlinkRef.current = Math.random() < 0.22;
@@ -128,24 +142,17 @@ export function SpeakingAvatar({
         const blinkState = computeBlinkProgress(timeMs, lastBlinkStartRef.current, 170);
         if (blinkState.isBlinking) {
           blinkProgress = blinkState.blinkProgress;
+        } else if (isDoubleBlinkRef.current) {
+          isDoubleBlinkRef.current = false;
+          lastBlinkStartRef.current = timeMs + 110;
         } else {
-          // Blink finished
-          if (isDoubleBlinkRef.current) {
-            // Schedule immediate second blink
-            isDoubleBlinkRef.current = false;
-            lastBlinkStartRef.current = timeMs + 110;
-          } else {
-            lastBlinkStartRef.current = 0;
-            // Next blink in 3.2 to 5.4 seconds
-            nextBlinkTimeRef.current = timeMs + 3200 + Math.random() * 2200;
-          }
+          lastBlinkStartRef.current = 0;
+          nextBlinkTimeRef.current = timeMs + 3100 + Math.random() * 2300;
         }
       }
 
-      // Compute motion states
-      const mouthState = computeSpeakingMouthState(openness);
       const listeningPose = computeListeningPose(timeSec, isListeningRef.current && !isSpeakingRef.current);
-      const speechGesture = computeSpeechGesture(timeSec, openness);
+      const speechGesture = computeSpeechGesture(timeSec, vState.openness);
 
       ctx.clearRect(0, 0, cw, ch);
 
@@ -155,17 +162,15 @@ export function SpeakingAvatar({
       const scale = Math.max(cw / imgW, ch / imgH);
       const renderW = imgW * scale;
       const renderH = imgH * scale;
-      // Center focal point around Ahmed's upper chest / head
       const renderX = (cw - renderW) / 2;
-      // Keep head nicely positioned in upper 35% of the frame
-      const renderY = Math.min(0, Math.max(ch - renderH, (ch * 0.32) - (renderH * 0.28)));
+      const renderY = Math.min(0, Math.max(ch - renderH, ch * 0.40 - renderH * 0.35));
 
       ctx.save();
 
-      // 1. Gentle upper body breathing displacement
+      // 1. Subtle breathing displacement
       const breathingY = listeningPose.breathingOffsetPx * (scale * 0.85);
 
-      // 2. Head motion (micro-tilt, conversational nod, listening tilt)
+      // 2. Head motion (micro-tilt, conversational nod, attentive listening pose)
       const headPivotX = renderX + AHMED_PORTRAIT_LANDMARKS.headPivot.x * renderW;
       const headPivotY = renderY + AHMED_PORTRAIT_LANDMARKS.headPivot.y * renderH;
 
@@ -173,26 +178,25 @@ export function SpeakingAvatar({
       let totalNod = listeningPose.nodOffsetPx;
 
       if (isSpeakingRef.current) {
-        totalTilt += Math.sin(timeSec * 3.2) * (openness * 0.014);
+        totalTilt += Math.sin(timeSec * 3.1) * (vState.openness * 0.013);
         totalNod += speechGesture.speechNodPx;
       } else if (statusRef.current === 'thinking') {
-        totalTilt = -0.015;
+        totalTilt = -0.014;
       }
 
-      // Apply subtle head transform around pivot
       ctx.translate(headPivotX, headPivotY);
       if (Math.abs(totalTilt) > 0.0001) {
         ctx.rotate(totalTilt);
       }
-      if (speechGesture.headScale > 1) {
-        ctx.scale(speechGesture.headScale, speechGesture.headScale);
+      if (vState.headScale > 1) {
+        ctx.scale(vState.headScale, vState.headScale);
       }
       ctx.translate(-headPivotX, -headPivotY + totalNod + breathingY * 0.3);
 
       // Draw base portrait
       ctx.drawImage(img, renderX, renderY, renderW, renderH);
 
-      // 3. Realistic Eye Blinking
+      // 3. Realistic Eye Blinking aligned to exact eye tilt
       if (blinkProgress > 0.02) {
         const leftEyeX = renderX + AHMED_PORTRAIT_LANDMARKS.eyeLeft.x * renderW;
         const leftEyeY = renderY + AHMED_PORTRAIT_LANDMARKS.eyeLeft.y * renderH;
@@ -204,147 +208,167 @@ export function SpeakingAvatar({
         const rightEyeW = AHMED_PORTRAIT_LANDMARKS.eyeRight.w * renderW;
         const rightEyeH = AHMED_PORTRAIT_LANDMARKS.eyeRight.h * renderH;
 
-        const drawEyelid = (cx: number, cy: number, w: number, h: number, blink: number) => {
+        const drawEyelid = (cx: number, cy: number, w: number, h: number, tilt: number, blink: number) => {
           ctx.save();
-          const halfW = w / 2;
-          const eyeOpenH = h * (1 - blink * 0.88);
-          const lidDrop = h * blink;
+          ctx.translate(cx, cy);
+          ctx.rotate(tilt);
 
-          // Upper eyelid fold sweep
+          const halfW = w * 0.52;
+          const upperArch = h * 0.72;
+          const lidDrop = h * (-0.55 + blink * 1.55);
+
           ctx.beginPath();
-          ctx.moveTo(cx - halfW, cy);
-          ctx.quadraticCurveTo(cx, cy - h * 0.65, cx + halfW, cy);
-          ctx.quadraticCurveTo(cx, cy + lidDrop * 0.85, cx - halfW, cy);
+          ctx.moveTo(-halfW, 0);
+          ctx.quadraticCurveTo(0, -upperArch, halfW, 0);
+          ctx.quadraticCurveTo(0, lidDrop, -halfW, 0);
           ctx.closePath();
 
-          // Natural warm skin tone matching portrait eyelid
-          const skinGrad = ctx.createLinearGradient(cx, cy - h * 0.6, cx, cy + lidDrop);
-          skinGrad.addColorStop(0, '#be8f79');
-          skinGrad.addColorStop(0.5, '#ce9e88');
-          skinGrad.addColorStop(1, '#dfb39d');
+          const skinGrad = ctx.createLinearGradient(0, -upperArch, 0, Math.max(2, lidDrop));
+          skinGrad.addColorStop(0, '#c89b86');
+          skinGrad.addColorStop(0.55, '#d6ab96');
+          skinGrad.addColorStop(1, '#e3beaa');
           ctx.fillStyle = skinGrad;
           ctx.fill();
 
-          // Eyelash crease line along bottom edge of falling eyelid
           ctx.beginPath();
-          ctx.moveTo(cx - halfW + 1, cy);
-          ctx.quadraticCurveTo(cx, cy + lidDrop * 0.85, cx + halfW - 1, cy);
-          ctx.strokeStyle = `rgba(38, 20, 22, ${Math.min(0.9, blink * 0.95)})`;
-          ctx.lineWidth = Math.max(1.2, scale * 1.5);
+          ctx.moveTo(-halfW + 1, 0);
+          ctx.quadraticCurveTo(0, lidDrop, halfW - 1, 0);
+          ctx.strokeStyle = `rgba(38, 22, 22, ${Math.min(0.86, blink * 0.9)})`;
+          ctx.lineWidth = Math.max(1.2, scale * 1.45);
           ctx.stroke();
-
           ctx.restore();
         };
 
-        drawEyelid(leftEyeX, leftEyeY, leftEyeW, leftEyeH, blinkProgress);
-        drawEyelid(rightEyeX, rightEyeY, rightEyeW, rightEyeH, blinkProgress);
+        drawEyelid(leftEyeX, leftEyeY, leftEyeW, leftEyeH, AHMED_PORTRAIT_LANDMARKS.eyeLeft.tiltRad, blinkProgress);
+        drawEyelid(rightEyeX, rightEyeY, rightEyeW, rightEyeH, AHMED_PORTRAIT_LANDMARKS.eyeRight.tiltRad, blinkProgress);
       }
 
-      // 4. Real-Time Lip Sync & Jaw Articulation
-      if (mouthState.openness > 0.01) {
-        const mouthLX = renderX + AHMED_PORTRAIT_LANDMARKS.mouth.leftX * renderW;
-        const mouthLY = renderY + AHMED_PORTRAIT_LANDMARKS.mouth.leftY * renderH;
-        const mouthRX = renderX + AHMED_PORTRAIT_LANDMARKS.mouth.rightX * renderW;
-        const mouthRY = renderY + AHMED_PORTRAIT_LANDMARKS.mouth.rightY * renderH;
-        const mouthCX = renderX + AHMED_PORTRAIT_LANDMARKS.mouth.centerX * renderW;
-        const partingY = renderY + AHMED_PORTRAIT_LANDMARKS.mouth.partingY * renderH;
-        const lowerLipY = renderY + AHMED_PORTRAIT_LANDMARKS.mouth.lowerLipY * renderH;
-        const chinY = renderY + AHMED_PORTRAIT_LANDMARKS.mouth.chinY * renderH;
+      // 4. Real-Time Viseme Lip Sync & Jaw Articulation (seam-free & tilted to match portrait mouth)
+      const mouthLX = renderX + AHMED_PORTRAIT_LANDMARKS.mouth.leftX * renderW;
+      const mouthLY = renderY + AHMED_PORTRAIT_LANDMARKS.mouth.leftY * renderH;
+      const mouthRX = renderX + AHMED_PORTRAIT_LANDMARKS.mouth.rightX * renderW;
+      const mouthRY = renderY + AHMED_PORTRAIT_LANDMARKS.mouth.rightY * renderH;
+      const mouthCX = renderX + AHMED_PORTRAIT_LANDMARKS.mouth.centerX * renderW;
+      const partingY = renderY + AHMED_PORTRAIT_LANDMARKS.mouth.partingY * renderH;
+      const chinY = renderY + AHMED_PORTRAIT_LANDMARKS.mouth.chinY * renderH;
+      const mouthTilt = AHMED_PORTRAIT_LANDMARKS.mouth.tiltRad;
+      const mouthSpan = Math.hypot(mouthRX - mouthLX, mouthRY - mouthLY);
 
-        // Jaw drop in destination canvas pixels
-        const maxJawDropPx = Math.max(1.5, mouthState.jawDropRatio * renderH * 1.4);
-
-        // A. Natural oral cavity shading inside the lip opening
+      // Bilabial closure ('mbp': م / ب / پ): press upper & lower lips gently closed along mouth tilt
+      if (vState.lipSeal > 0.08) {
         ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(mouthLX + 2, mouthLY);
-        ctx.quadraticCurveTo(mouthCX, partingY - 1, mouthRX - 2, mouthRY);
-        ctx.quadraticCurveTo(
-          mouthCX,
-          partingY + maxJawDropPx * 1.25,
-          mouthLX + 2,
-          mouthLY
-        );
-        ctx.closePath();
+        ctx.translate(mouthCX, partingY + scale * 2.2);
+        ctx.rotate(mouthTilt);
 
-        // Dark warm velvet cavity tone with subtle depth
-        const cavityGrad = ctx.createLinearGradient(mouthCX, partingY, mouthCX, partingY + maxJawDropPx);
-        cavityGrad.addColorStop(0, `rgba(22, 8, 10, ${mouthState.cavityAlpha.toFixed(3)})`);
-        cavityGrad.addColorStop(0.55, `rgba(45, 14, 18, ${(mouthState.cavityAlpha * 0.88).toFixed(3)})`);
-        cavityGrad.addColorStop(1, `rgba(28, 9, 12, ${mouthState.cavityAlpha.toFixed(3)})`);
-        ctx.fillStyle = cavityGrad;
+        ctx.beginPath();
+        ctx.ellipse(
+          0,
+          0,
+          mouthSpan * 0.49,
+          Math.max(3, scale * 7.2 * vState.lipSeal),
+          0,
+          0,
+          Math.PI * 2
+        );
+        ctx.fillStyle = `rgba(196, 128, 118, ${Math.min(0.94, vState.lipSeal * 0.92).toFixed(3)})`;
         ctx.fill();
 
-        // Subtle upper teeth line hint (visible in natural speech on vowels)
-        if (mouthState.openness > 0.18) {
-          ctx.beginPath();
-          ctx.moveTo(mouthLX + (mouthRX - mouthLX) * 0.2, partingY + 0.5);
-          ctx.quadraticCurveTo(
-            mouthCX,
-            partingY + Math.min(2.8, maxJawDropPx * 0.28),
-            mouthRX - (mouthRX - mouthLX) * 0.2,
-            partingY + 1
-          );
-          ctx.strokeStyle = `rgba(245, 240, 235, ${(Math.min(0.85, mouthState.openness * 0.85)).toFixed(3)})`;
-          ctx.lineWidth = Math.max(1.0, scale * 1.4);
-          ctx.stroke();
-        }
-
+        ctx.beginPath();
+        ctx.moveTo(-mouthSpan * 0.45, 0);
+        ctx.quadraticCurveTo(0, scale * 1.5, mouthSpan * 0.45, 0);
+        ctx.strokeStyle = `rgba(105, 52, 48, ${Math.min(0.78, vState.lipSeal * 0.78).toFixed(3)})`;
+        ctx.lineWidth = Math.max(1.2, scale * 1.6);
+        ctx.stroke();
         ctx.restore();
+      } else if (vState.openness > 0.015) {
+        const baseHalfW = mouthSpan * 0.40;
+        const scaledHalfW = baseHalfW * vState.widthScale;
+        const maxJawDropPx = Math.max(1.5, vState.jawDropRatio * renderH * 1.15);
+        const cavityCenterY = partingY + scale * 7.5;
 
-        // B. Dynamic lower lip and chin pixel deformation (moves actual photo skin/stubble downward)
-        const bandLeftX = Math.max(0, Math.floor(mouthLX - renderW * 0.035));
-        const bandWidth = Math.min(cw - bandLeftX, Math.ceil(mouthRX - mouthLX + renderW * 0.07));
-        const bandStartY = Math.floor(Math.min(mouthLY, mouthRY));
-        const bandEndY = Math.min(ch, Math.ceil(chinY + renderH * 0.02));
+        // A. Feathered two-pass lower-lip & soft-chin warp (stops cleanly above chin beard -> zero edge step)
+        const bandLeftX = Math.max(0, Math.floor(mouthLX - renderW * 0.016));
+        const bandRightX = Math.min(cw, Math.ceil(mouthRX + renderW * 0.016));
+        const bandWidth = bandRightX - bandLeftX;
+        const bandStartY = Math.floor(cavityCenterY - scale * 1.5);
+        const bandEndY = Math.min(ch, Math.floor(chinY - renderH * 0.012));
         const bandHeight = bandEndY - bandStartY;
 
-        if (bandWidth > 8 && bandHeight > 10) {
-          const cols = 16;
-          const rows = 12;
-          const colW = bandWidth / cols;
+        if (bandWidth > 12 && bandHeight > 12) {
+          const rows = 24;
           const rowH = bandHeight / rows;
+          const renderWarpedPass = (radiusScale: number, alpha: number) => {
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            ctx.beginPath();
+            ctx.ellipse(
+              mouthCX,
+              bandStartY + bandHeight * 0.45,
+              bandWidth * 0.48 * radiusScale,
+              bandHeight * 0.50 * radiusScale + maxJawDropPx * 0.35,
+              mouthTilt * 0.6,
+              0,
+              Math.PI * 2
+            );
+            ctx.clip();
 
-          for (let r = 0; r < rows; r += 1) {
-            const vNorm = (r + 0.5) / rows;
-            // Peaks at lower lip line, then eases down to 0 at bottom of chin
-            const verticalWeight = Math.sin(Math.PI * Math.pow(vNorm, 0.72));
+            for (let r = 0; r < rows; r += 1) {
+              const v0 = r / rows;
+              const v1 = (r + 1) / rows;
+              const w0 = Math.sin(Math.PI * Math.pow(v0, 0.68));
+              const w1 = Math.sin(Math.PI * Math.pow(v1, 0.68));
 
-            for (let c = 0; c < cols; c += 1) {
-              const uNorm = (c + 0.5) / cols;
-              // Smooth bell curve across mouth width (anchored at corners)
-              const horizontalWeight = Math.sin(Math.PI * uNorm);
+              const dy0 = maxJawDropPx * w0;
+              const dy1 = maxJawDropPx * w1;
 
-              const dy = maxJawDropPx * verticalWeight * horizontalWeight;
-              const destX = bandLeftX + c * colW;
-              const destY = bandStartY + r * rowH + dy;
+              const destY = bandStartY + r * rowH + dy0;
+              const nextDestY = bandStartY + (r + 1) * rowH + dy1;
+              const destH = Math.max(1.5, nextDestY - destY + 1.2);
 
-              // Map back to source image coordinates
-              const srcX = (destX - renderX) / scale;
+              const srcX = (bandLeftX - renderX) / scale;
               const srcY = (bandStartY + r * rowH - renderY) / scale;
-              const srcW = colW / scale;
+              const srcW = bandWidth / scale;
               const srcH = rowH / scale;
 
               if (srcX >= 0 && srcY >= 0 && srcX + srcW <= imgW && srcY + srcH <= imgH) {
-                ctx.drawImage(
-                  img,
-                  srcX,
-                  srcY,
-                  srcW,
-                  srcH,
-                  destX - 0.25,
-                  destY,
-                  colW + 0.5,
-                  rowH + 0.65
-                );
+                ctx.drawImage(img, srcX, srcY, srcW, srcH, bandLeftX, destY, bandWidth, destH);
               }
             }
-          }
+            ctx.restore();
+          };
+
+          renderWarpedPass(1.0, 0.55);
+          renderWarpedPass(0.76, 1.0);
         }
+
+        // B. Natural tilted oral cavity positioned strictly BELOW his real upper teeth
+        ctx.save();
+        ctx.translate(mouthCX, cavityCenterY);
+        ctx.rotate(mouthTilt);
+
+        ctx.beginPath();
+        ctx.moveTo(-scaledHalfW, 0);
+        ctx.quadraticCurveTo(0, scale * 1.4, scaledHalfW, 0);
+        ctx.quadraticCurveTo(0, maxJawDropPx * 1.25, -scaledHalfW, 0);
+        ctx.closePath();
+
+        const cavityGrad = ctx.createRadialGradient(
+          0,
+          maxJawDropPx * 0.42,
+          scale * 2,
+          0,
+          maxJawDropPx * 0.42,
+          scaledHalfW
+        );
+        cavityGrad.addColorStop(0, `rgba(26, 9, 12, ${Math.min(0.88, vState.cavityAlpha * 0.92).toFixed(3)})`);
+        cavityGrad.addColorStop(0.68, `rgba(68, 22, 26, ${Math.min(0.76, vState.cavityAlpha * 0.78).toFixed(3)})`);
+        cavityGrad.addColorStop(1, 'rgba(95, 38, 40, 0.08)');
+        ctx.fillStyle = cavityGrad;
+        ctx.fill();
+        ctx.restore();
       }
 
       // 5. Foreground Conversational Hand Motion
-      // When speaking, the hand in the lower-left has a subtle expressive conversational float
       if (isSpeakingRef.current && Math.abs(speechGesture.handOffsetPx) > 0.1) {
         const handMinX = renderX + AHMED_PORTRAIT_LANDMARKS.handBox.minX * renderW;
         const handMaxX = renderX + AHMED_PORTRAIT_LANDMARKS.handBox.maxX * renderW;
@@ -355,7 +379,6 @@ export function SpeakingAvatar({
 
         ctx.save();
         ctx.beginPath();
-        // Soft rounded clip over the hand region
         ctx.ellipse(
           handMinX + handW * 0.5,
           handMinY + handH * 0.5,
@@ -367,7 +390,6 @@ export function SpeakingAvatar({
         );
         ctx.clip();
 
-        // Subtle conversational gesture translation and rotation
         const handDy = speechGesture.handOffsetPx * (scale * 0.9);
         const handRot = speechGesture.handRotationRad;
         ctx.translate(handMinX + handW * 0.5, handMinY + handH * 0.8);
@@ -390,31 +412,55 @@ export function SpeakingAvatar({
       const dt = now - lastTs;
       lastTs = now;
 
-      const nextOpen = stepLipOpenness({
-        currentOpenness: opennessRef.current,
-        targetOpenness: targetLevelRef.current,
-        dtMs: dt,
-        isSpeaking: isSpeakingRef.current,
-      });
+      // Compute exact target viseme directly from live Web Audio AnalyserNode when available
+      let targetViseme: VisemeTarget = REST_VISEME_STATE;
+      if (isSpeakingRef.current) {
+        const analyser = analyserNodeRef?.current;
+        if (analyser && analyser.frequencyBinCount > 0) {
+          const binCount = analyser.frequencyBinCount;
+          if (!freqBufRef.current || freqBufRef.current.length !== binCount) {
+            freqBufRef.current = new Uint8Array(new ArrayBuffer(binCount));
+            timeBufRef.current = new Uint8Array(new ArrayBuffer(binCount));
+          }
+          const freqBuf = freqBufRef.current;
+          const timeBuf = timeBufRef.current!;
+          analyser.getByteFrequencyData(freqBuf);
+          analyser.getByteTimeDomainData(timeBuf);
+          const sampleRate = analyser.context?.sampleRate || 48000;
+          targetViseme = computeVisemeFromSpectrum(freqBuf, timeBuf, sampleRate);
+        }
 
-      opennessRef.current = nextOpen;
-      render(now, nextOpen);
-
-      if (Math.abs(mouthOpenness - nextOpen) > 0.04 || (nextOpen === 0 && mouthOpenness !== 0)) {
-        setMouthOpenness(nextOpen);
+        // If SpeechSynthesis fallback is playing (analyser silent), use text-boundary viseme + level
+        if (targetViseme.viseme === 'rest' && targetLevelRef.current > 0.02) {
+          const fallbackViseme = textVisemeRef?.current || 'aa';
+          targetViseme = visemeIdToTarget(fallbackViseme, targetLevelRef.current);
+        }
       }
 
+      const nextState = stepVisemeState(
+        visemeStateRef.current,
+        targetViseme,
+        dt,
+        isSpeakingRef.current
+      );
+      visemeStateRef.current = nextState;
+
+      // Expose attributes directly on container DOM element for inspection without React re-renders
+      if (containerRef.current) {
+        containerRef.current.dataset.mouthOpen = nextState.openness.toFixed(2);
+        containerRef.current.dataset.viseme = nextState.viseme;
+      }
+
+      render(now, nextState);
       rafId = requestAnimationFrame(tick);
     };
 
-    if (imageReady) {
-      rafId = requestAnimationFrame(tick);
-    }
+    rafId = requestAnimationFrame(tick);
 
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
     };
-  }, [imageReady, mouthOpenness]);
+  }, [imageReady, analyserNodeRef, textVisemeRef]);
 
   // Resize canvas according to container dimensions and devicePixelRatio
   const updateCanvasSize = useCallback(() => {
@@ -424,8 +470,8 @@ export function SpeakingAvatar({
 
     const rect = container.getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const targetW = Math.round(rect.width * dpr);
-    const targetH = Math.round(rect.height * dpr);
+    const targetW = Math.max(1, Math.round(rect.width * dpr));
+    const targetH = Math.max(1, Math.round(rect.height * dpr));
 
     if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW;
@@ -442,18 +488,17 @@ export function SpeakingAvatar({
   }, [updateCanvasSize]);
 
   const haloScale = isSpeaking
-    ? 1.05 + audioLevel * 0.12
+    ? 1.04 + audioLevel * 0.1
     : isListening
-      ? 1.02 + audioLevel * 0.06
+      ? 1.02 + audioLevel * 0.05
       : 1.0;
 
   const haloOpacity = isSpeaking
-    ? 0.5 + audioLevel * 0.4
+    ? 0.48 + audioLevel * 0.36
     : isListening
-      ? 0.35 + audioLevel * 0.2
-      : 0.2;
+      ? 0.32 + audioLevel * 0.2
+      : 0.18;
 
-  // Status badge text
   const statusBadgeLabel =
     status === 'speaking'
       ? 'أحمد أبو النيل يتحدث...'
@@ -463,14 +508,15 @@ export function SpeakingAvatar({
           ? 'أحمد أبو النيل يستمع إليك...'
           : status === 'muted'
             ? 'الميكروفون مكتوم'
-            : 'أحمد أبو النيل';
+            : 'جاري الاتصال بأحمد أبو النيل...';
 
   return (
     <div
       ref={containerRef}
       data-testid="live-speaking-avatar"
       data-speaking={isSpeaking ? 'true' : 'false'}
-      data-mouth-open={mouthOpenness.toFixed(2)}
+      data-mouth-open="0.00"
+      data-viseme="rest"
       role="button"
       tabIndex={0}
       onClick={onTap}
@@ -481,13 +527,13 @@ export function SpeakingAvatar({
         }
       }}
       aria-label={ariaLabel}
-      className={`relative select-none overflow-hidden ${
+      className={`select-none overflow-hidden ${
         fullScreen
           ? 'absolute inset-0 h-full w-full bg-black'
-          : 'flex h-[250px] w-[250px] items-center justify-center rounded-2xl sm:h-[290px] sm:w-[290px]'
+          : 'relative flex h-[250px] w-[250px] items-center justify-center rounded-2xl sm:h-[290px] sm:w-[290px]'
       } ${className}`}
     >
-      {/* Real-Time Animated Canvas Avatar */}
+      {/* Real-Time 60fps Viseme Animated Canvas Avatar */}
       <canvas
         ref={canvasRef}
         aria-hidden="true"

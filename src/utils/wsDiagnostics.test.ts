@@ -74,4 +74,23 @@ test('formatVoiceRequestError displays status code, error code, and error messag
     language: 'en',
   });
   assert.equal(enErr, 'Error 500 (INTERNAL_ERROR): Server failed');
+
+  const fetchErrOffline = formatVoiceRequestError({
+    code: 'TypeError',
+    message: 'TypeError: Failed to fetch',
+    language: 'ar',
+    isOnline: false,
+  });
+  assert.ok(!fetchErrOffline.includes('Failed to fetch'));
+  assert.match(fetchErrOffline, /الإنترنت/);
+
+  const fetchErrOnline = formatVoiceRequestError({
+    code: 'TypeError',
+    message: 'Failed to fetch',
+    language: 'en',
+    isOnline: true,
+  });
+  assert.ok(!fetchErrOnline.includes('Failed to fetch'));
+  assert.match(fetchErrOnline, /Unable to reach the voice server/);
 });
+
