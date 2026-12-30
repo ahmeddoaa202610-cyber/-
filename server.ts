@@ -13,6 +13,7 @@ import {
   resolveVoiceProfile,
 } from './src/utils/voiceProfile.ts';
 import {
+  createLiveEphemeralToken,
   synthesizeSpeech,
   transcribeAudioWithGemini,
 } from './server/voiceService.ts';
@@ -529,8 +530,60 @@ app.post('/api/stt', async (req: Request, res: Response) => {
   }
 });
 
-// Face-to-Face Voice Turn endpoint (STT -> Gemini Chat -> Standard Gemini TTS)
-app.post('/api/voice/turn', async (req: Request, res: Response) => {
+// Face-to-Face Voice Turn endpoint (Ephemeral Live Token OR STT -> Gemini Chat -> Standard Gemini TTS)
+app.all('/api/voice/turn', async (req: Request, res: Response) => {
+  if (req.method !== 'POST' && req.method !== 'GET') {
+    res.status(405).json({ error: 'Method not allowed', code: 'METHOD_NOT_ALLOWED' });
+    return;
+  }
+
+  const queryAction = req.query?.action;
+  const bodyAction = req.body?.action;
+  const isTokenRequest = queryAction === 'token' || bodyAction === 'token';
+
+  const rawLanguage = req.body?.language || req.query?.lang || req.query?.language || 'ar';
+  const lang: 'ar' | 'en' = rawLanguage === 'en' ? 'en' : 'ar';
+
+  const deviceId = extractDeviceIdFromHeaders(req.headers);
+  const policy = await enforceDeviceAndFeaturePolicy({ deviceId, feature: 'voice', language: lang });
+  if (!policy.allowed) {
+    res.status(policy.status).json({ error: policy.error, code: policy.code });
+    return;
+  }
+
+  if (isTokenRequest) {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+      res.status(503).json({
+        error:
+          lang === 'ar'
+            ? 'في ضغط دلوقتي أو مفتاح Gemini API غير مضبوط.'
+            : 'Gemini API is unavailable or busy right now.',
+        code: 'MISSING_API_KEY',
+      });
+      return;
+    }
+
+    try {
+      const { token, wsUrl } = await createLiveEphemeralToken({ apiKey });
+      res.json({
+        ok: true,
+        token,
+        model: 'gemini-4-live',
+        wsUrl,
+      });
+      return;
+    } catch (err: unknown) {
+      console.error('[voice/turn] ephemeral token error:', err);
+      const formatted = formatGeminiError(err, lang);
+      res.status(formatted.status).json({
+        error: formatted.message,
+        code: formatted.code,
+      });
+      return;
+    }
+  }
+
   const {
     audioBase64,
     mimeType = 'audio/webm',
@@ -543,14 +596,6 @@ app.post('/api/voice/turn', async (req: Request, res: Response) => {
     personality = 'friendly',
     history = [],
   } = req.body ?? {};
-  const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
-
-  const deviceId = extractDeviceIdFromHeaders(req.headers);
-  const policy = await enforceDeviceAndFeaturePolicy({ deviceId, feature: 'voice', language: lang });
-  if (!policy.allowed) {
-    res.status(policy.status).json({ error: policy.error, code: policy.code });
-    return;
-  }
 
   const ai = getAiClient();
   const audioAi = getAudioAiClient();
@@ -622,42 +667,11 @@ app.post('/api/voice/turn', async (req: Request, res: Response) => {
       systemInstruction: voiceSystemInstruction,
     });
 
-    const resolvedTurnVoice = resolveVoiceProfile(voice, voiceProfile);
-
-    try {
-      const tts = await Promise.race([
-        synthesizeSpeech({
-          requestedVoice: voice,
-          voiceProfile,
-          text: assistantText.slice(0, 2500),
-          language: lang,
-          audioAi,
-        }),
-        new Promise<never>((_resolve, reject) =>
-          setTimeout(() => reject(new Error('TTS_TIMEOUT')), 7000)
-        ),
-      ]);
-
-      res.json({
-        userTranscript,
-        assistantText,
-        audioDataUrl: tts.audioDataUrl,
-        voiceUsed: tts.voiceUsed,
-        voiceMode: tts.voiceMode,
-        provider: tts.provider,
-        presetId: tts.presetId,
-      });
-    } catch {
-      res.json({
-        userTranscript,
-        assistantText,
-        audioDataUrl: null,
-        voiceUsed: resolvedTurnVoice.voiceId,
-        voiceMode: 'prebuilt',
-        provider: 'browser-fallback',
-        presetId: resolvedTurnVoice.presetId,
-      });
-    }
+    res.json({
+      userTranscript,
+      assistantText,
+      audioDataUrl: null,
+    });
   } catch (err: unknown) {
     console.error('[voice/turn] error:', err);
     const formatted = formatGeminiError(err, lang);

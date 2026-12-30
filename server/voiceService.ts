@@ -119,7 +119,11 @@ export async function transcribeAudioWithGemini(params: {
   language: Language;
 }): Promise<string> {
   const { audioAi, audioBase64, mimeType, language } = params;
+  if (!audioBase64 || audioBase64.trim().length < 1500) {
+    return '';
+  }
   const cleanMime = mimeType.split(';')[0].trim() || 'audio/webm';
+  const langCode = language === 'ar' ? 'ar-EG' : 'en-US';
 
   let lastError: unknown = null;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
@@ -132,14 +136,12 @@ export async function transcribeAudioWithGemini(params: {
             data: audioBase64,
             mime_type: cleanMime,
           },
-          {
-            type: 'text',
-            text:
-              language === 'ar'
-                ? 'فرّغ الكلام المسموع في هذا التسجيل بدقة (لهجة مصرية أو عربية أو إنجليزية) بدون أي إضافات أو شرح. إذا كان التسجيل صامتاً أو لا يحتوي على كلام واضح فأرجع نصاً فارغاً.'
-                : 'Transcribe the spoken speech in this audio accurately with no extra commentary. If silent or unclear, return empty text.',
+        ],
+        generation_config: {
+          transcription_config: {
+            language_codes: [langCode],
           },
-        ] as never,
+        },
         store: false,
       });
 
@@ -155,4 +157,34 @@ export async function transcribeAudioWithGemini(params: {
   }
 
   throw lastError ?? new Error('STT_FAILED');
+}
+
+export async function createLiveEphemeralToken(params: {
+  apiKey: string;
+}): Promise<{ token: string; wsUrl: string }> {
+  const { apiKey } = params;
+  const { GoogleGenAI } = await import('@google/genai');
+  const liveAi = new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1alpha',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+
+  const authToken = await liveAi.authTokens.create({
+    config: {
+      uses: 3,
+      newSessionExpireTime: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+      expireTime: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+    },
+  });
+
+  const token = authToken.name || '';
+  return {
+    token,
+    wsUrl: `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token=${token}`,
+  };
 }

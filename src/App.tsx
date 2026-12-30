@@ -979,6 +979,7 @@ export default function App() {
           : new MediaRecorder(stream);
 
         const chunks: BlobPart[] = [];
+        const recordStartTime = Date.now();
         recorder.ondataavailable = (ev) => {
           if (ev.data && ev.data.size > 0) chunks.push(ev.data);
         };
@@ -989,8 +990,9 @@ export default function App() {
           mediaRecorderRef.current = null;
           setIsRecording(false);
 
+          const durationMs = Date.now() - recordStartTime;
           const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
-          if (blob.size < 400) return;
+          if (durationMs < 600 || blob.size < 3000) return;
 
           try {
             const dataUrl = await new Promise<string>((resolve, reject) => {

@@ -4,6 +4,7 @@ import {
   resolveVoiceProfile,
 } from '../../src/utils/voiceProfile.ts';
 import {
+  createLiveEphemeralToken,
   synthesizeSpeech,
   transcribeAudioWithGemini,
 } from '../../server/voiceService.ts';
@@ -24,7 +25,7 @@ import {
 export const maxDuration = 60;
 
 export default async function handler(req: any, res: any) {
-  if (req.method !== 'POST') {
+  if (req.method !== 'POST' && req.method !== 'GET') {
     res.status(405).json({ error: 'Method not allowed', code: 'METHOD_NOT_ALLOWED' });
     return;
   }
@@ -41,6 +42,56 @@ export default async function handler(req: any, res: any) {
     parsedBody = req.body;
   }
 
+  const queryAction = req.query?.action;
+  const bodyAction = parsedBody?.action;
+  const isTokenRequest = queryAction === 'token' || bodyAction === 'token';
+
+  const rawLanguage = parsedBody?.language || req.query?.lang || req.query?.language || 'ar';
+  const lang: 'ar' | 'en' = rawLanguage === 'en' ? 'en' : 'ar';
+
+  const policy = await enforceDeviceAndFeaturePolicy({
+    deviceId: extractDeviceIdFromHeaders(req.headers),
+    feature: 'voice',
+    language: lang,
+  });
+  if (!policy.allowed) {
+    res.status(policy.status).json({ error: policy.error, code: policy.code });
+    return;
+  }
+
+  if (isTokenRequest) {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+      res.status(503).json({
+        error:
+          lang === 'ar'
+            ? 'في ضغط دلوقتي أو مفتاح Gemini API غير مضبوط.'
+            : 'Gemini API is unavailable or busy right now.',
+        code: 'MISSING_API_KEY',
+      });
+      return;
+    }
+
+    try {
+      const { token, wsUrl } = await createLiveEphemeralToken({ apiKey });
+      res.status(200).json({
+        ok: true,
+        token,
+        model: 'gemini-4-live',
+        wsUrl,
+      });
+      return;
+    } catch (err: unknown) {
+      console.error('[voice/turn] ephemeral token error:', err);
+      const formatted = formatGeminiError(err, lang);
+      res.status(formatted.status).json({
+        error: formatted.message,
+        code: formatted.code,
+      });
+      return;
+    }
+  }
+
   const {
     audioBase64,
     mimeType = 'audio/webm',
@@ -53,17 +104,6 @@ export default async function handler(req: any, res: any) {
     memoryContext = '',
     history = [],
   } = parsedBody;
-  const lang: 'ar' | 'en' = language === 'en' ? 'en' : 'ar';
-
-  const policy = await enforceDeviceAndFeaturePolicy({
-    deviceId: extractDeviceIdFromHeaders(req.headers),
-    feature: 'voice',
-    language: lang,
-  });
-  if (!policy.allowed) {
-    res.status(policy.status).json({ error: policy.error, code: policy.code });
-    return;
-  }
 
   const ai = getAiClient();
   const audioAi = getAudioAiClient();
@@ -135,43 +175,11 @@ export default async function handler(req: any, res: any) {
       systemInstruction: voiceSystemInstruction,
     });
 
-    const resolvedTurnVoice = resolveVoiceProfile(voice, voiceProfile);
-
-    try {
-      const tts = await Promise.race([
-        synthesizeSpeech({
-          requestedVoice: voice,
-          voiceProfile,
-          text: assistantText.slice(0, 2500),
-          language: lang,
-          audioAi,
-        }),
-        new Promise<never>((_resolve, reject) =>
-          setTimeout(() => reject(new Error('TTS_TIMEOUT')), 8000)
-        ),
-      ]);
-
-      res.status(200).json({
-        userTranscript,
-        assistantText,
-        audioDataUrl: tts.audioDataUrl,
-        voiceUsed: tts.voiceUsed,
-        voiceMode: tts.voiceMode,
-        provider: tts.provider,
-        presetId: tts.presetId,
-      });
-    } catch {
-      // Return assistant text cleanly so client can speak it via browser fallback without stalling
-      res.status(200).json({
-        userTranscript,
-        assistantText,
-        audioDataUrl: null,
-        voiceUsed: resolvedTurnVoice.voiceId,
-        voiceMode: 'prebuilt',
-        provider: 'browser-fallback',
-        presetId: resolvedTurnVoice.presetId,
-      });
-    }
+    res.status(200).json({
+      userTranscript,
+      assistantText,
+      audioDataUrl: null,
+    });
   } catch (err: unknown) {
     console.error('[voice/turn] error:', err);
     const formatted = formatGeminiError(err, lang);

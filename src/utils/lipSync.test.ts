@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeAudioAmplitudeFromBytes,
+  computeBlinkProgress,
+  computeListeningPose,
   computeSpeakingMouthState,
+  computeSpeechGesture,
   stepLipOpenness,
 } from './lipSync';
 
@@ -52,3 +55,44 @@ test('computeSpeakingMouthState yields zero movement when closed and proportiona
   assert.ok(open.cavityAlpha > 0.5);
   assert.ok(open.headScale > 1);
 });
+
+test('computeBlinkProgress returns isBlinking only during active blink window and reaches peak at midpoint', () => {
+  const duration = 160;
+  const t0 = 1000;
+
+  const before = computeBlinkProgress(900, t0, duration);
+  assert.equal(before.isBlinking, false);
+  assert.equal(before.blinkProgress, 0);
+
+  const mid = computeBlinkProgress(1080, t0, duration);
+  assert.equal(mid.isBlinking, true);
+  assert.ok(mid.blinkProgress > 0.95 && mid.blinkProgress <= 1);
+
+  const after = computeBlinkProgress(1200, t0, duration);
+  assert.equal(after.isBlinking, false);
+  assert.equal(after.blinkProgress, 0);
+});
+
+test('computeListeningPose applies attentive tilt and nodding when listening and relaxes when idle', () => {
+  const idle = computeListeningPose(5.0, false);
+  assert.equal(idle.nodOffsetPx, 0);
+  assert.ok(Math.abs(idle.headTiltRad) < 0.01);
+  assert.ok(Math.abs(idle.breathingOffsetPx) <= 2.5);
+
+  const listening = computeListeningPose(5.0, true);
+  assert.ok(listening.headTiltRad > 0.01);
+  assert.ok(typeof listening.nodOffsetPx === 'number');
+});
+
+test('computeSpeechGesture returns 0 motion when closed and rhythmic nodding with hand motion during speech', () => {
+  const silent = computeSpeechGesture(2.0, 0);
+  assert.equal(silent.speechNodPx, 0);
+  assert.equal(silent.handOffsetPx, 0);
+  assert.equal(silent.headScale, 1);
+
+  const speaking = computeSpeechGesture(2.0, 0.75);
+  assert.ok(speaking.headScale > 1);
+  assert.ok(typeof speaking.speechNodPx === 'number');
+  assert.ok(typeof speaking.handOffsetPx === 'number');
+});
+
