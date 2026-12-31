@@ -10,14 +10,17 @@ import {
   MessageSquare,
   Mic,
   MicOff,
+  Music,
   Plus,
   Radio,
+  RefreshCw,
   Sparkles,
   Square,
   Wand2,
   X,
 } from 'lucide-react';
 import type { Attachment, ChatMessage, ComposerMode, ImageAspectRatio } from '../types';
+import { AUDIO_ACCEPT_ATTRIBUTE } from '../utils/audioAnalysis';
 import { formatFileSize } from '../utils/chatLogic';
 import type { HandsFreeState } from '../utils/handsFreeVoice';
 import type { UiStrings } from '../utils/i18n';
@@ -34,6 +37,8 @@ interface ComposerProps {
   onAspectRatioChange: (ratio: ImageAspectRatio) => void;
   attachments: Attachment[];
   onAddFiles: (files: FileList) => void;
+  onAddAudioFiles: (files: FileList) => void;
+  onRetryAudioAttachment?: (id: string) => void;
   onRemoveAttachment: (id: string) => void;
   onUploadImageToEdit: (file: File) => void;
   isRecording: boolean;
@@ -65,6 +70,8 @@ export function Composer({
   onAspectRatioChange,
   attachments,
   onAddFiles,
+  onAddAudioFiles,
+  onRetryAudioAttachment,
   onRemoveAttachment,
   onUploadImageToEdit,
   isRecording,
@@ -86,6 +93,7 @@ export function Composer({
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const audioInputRef = useRef<HTMLInputElement>(null);
   const editImageInputRef = useRef<HTMLInputElement>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
 
@@ -120,10 +128,13 @@ export function Composer({
     };
   }, [plusMenuOpen]);
 
+  const hasActiveOrReadyAttachment = attachments.some((a) => a.uploadStatus !== 'error');
+  const canSend = value.trim().length > 0 || hasActiveOrReadyAttachment;
+
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if (!isBusy && (value.trim().length > 0 || attachments.length > 0)) {
+      if (!isBusy && canSend) {
         onSubmit();
       }
     }
@@ -136,14 +147,19 @@ export function Composer({
     }
   };
 
+  const handleAudioFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      onAddAudioFiles(e.target.files);
+      e.target.value = '';
+    }
+  };
+
   const handleEditImageFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       onUploadImageToEdit(e.target.files[0]);
       e.target.value = '';
     }
   };
-
-  const canSend = value.trim().length > 0 || attachments.length > 0;
 
   return (
     <div className={`w-full ${centered ? 'max-w-3xl' : 'mx-auto max-w-3xl px-3 sm:px-4'}`}>
@@ -286,41 +302,149 @@ export function Composer({
       {/* Attachment previews */}
       {attachments.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-2 rounded-2xl border border-zinc-200 bg-zinc-50 p-2.5 dark:border-zinc-800 dark:bg-[#17171A]">
-          {attachments.map((att) => (
-            <div
-              key={att.id}
-              className="relative flex items-center gap-2 rounded-xl border border-zinc-200 bg-white p-1.5 pe-2.5 text-xs dark:border-zinc-700 dark:bg-[#222227]"
-            >
-              {att.kind === 'image' && att.previewUrl ? (
-                <img
-                  src={att.previewUrl}
-                  alt={att.name}
-                  referrerPolicy="no-referrer"
-                  className="h-10 w-10 rounded-lg object-cover"
-                />
-              ) : (
-                <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-zinc-200 dark:bg-zinc-800">
-                  <FileText className="h-5 w-5 text-purple-600 dark:text-purple-400" />
-                </div>
-              )}
-              <div className="min-w-0 max-w-[140px]">
-                <p className="truncate font-medium text-zinc-800 dark:text-zinc-200">{att.name}</p>
-                <p className="text-[11px] text-zinc-500 tabular-nums">
-                  {att.kind !== 'image'
-                    ? `${att.mimeType === 'application/pdf' || /\.pdf$/i.test(att.name) ? 'PDF' : 'TXT'} · ${formatFileSize(att.size)}`
-                    : formatFileSize(att.size)}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => onRemoveAttachment(att.id)}
-                aria-label={`${strings.removeAttachment}: ${att.name}`}
-                className="ms-1 rounded-full border border-zinc-200 bg-white p-1 text-zinc-900 hover:bg-zinc-100"
+          {attachments.map((att) =>
+            att.kind === 'audio' ? (
+              <div
+                key={att.id}
+                data-testid="audio-attachment-card"
+                className="flex w-full flex-col gap-2 rounded-xl border border-zinc-200 bg-white p-3 text-xs dark:border-zinc-700 dark:bg-[#222227]"
               >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          ))}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sky-100 text-sky-700 dark:bg-sky-900/50 dark:text-sky-300">
+                      <Music className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p
+                        data-testid="audio-attachment-name"
+                        className="truncate font-semibold text-zinc-900 dark:text-zinc-100"
+                      >
+                        {att.name}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                        <span>{formatFileSize(att.size)}</span>
+                        {att.compressed && att.compressedSizeBytes ? (
+                          <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-medium text-sky-800 dark:bg-sky-950/60 dark:text-sky-300">
+                            MP3: {formatFileSize(att.compressedSizeBytes)}
+                          </span>
+                        ) : null}
+                        {att.trimmedPartial && (
+                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                            {strings.audioPartialBadge}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="audio-remove-btn"
+                    onClick={() => onRemoveAttachment(att.id)}
+                    aria-label={`${strings.removeAttachment}: ${att.name}`}
+                    className="shrink-0 rounded-full border border-zinc-200 bg-white p-1.5 text-zinc-900 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {att.audioObjectUrl && (
+                  <audio
+                    controls
+                    preload="metadata"
+                    src={att.audioObjectUrl}
+                    data-testid="audio-preview-player"
+                    className="h-9 w-full"
+                  />
+                )}
+
+                {att.uploadStatus === 'error' ? (
+                  <div
+                    role="alert"
+                    data-testid="audio-upload-error"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
+                  >
+                    <span className="flex-1 leading-5">{att.uploadError}</span>
+                    {onRetryAudioAttachment && (
+                      <button
+                        type="button"
+                        data-testid="audio-retry-btn"
+                        onClick={() => onRetryAudioAttachment(att.id)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-red-300 bg-white px-2.5 py-1 text-xs font-bold text-red-700 hover:bg-red-100 dark:border-red-800 dark:bg-zinc-900 dark:text-red-300"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        <span>{strings.audioRetryUpload}</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-600 dark:text-zinc-300">
+                      <span className="truncate">
+                        {att.uploadStatusText ||
+                          (att.uploadStatus === 'ready'
+                            ? strings.audioReady
+                            : strings.audioPreparing)}
+                      </span>
+                      <span className="font-mono font-semibold tabular-nums">
+                        {att.uploadProgress ?? 0}%
+                      </span>
+                    </div>
+                    <div
+                      role="progressbar"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={att.uploadProgress ?? 0}
+                      data-testid="audio-upload-progress"
+                      className="h-2 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800"
+                    >
+                      <div
+                        className={`h-full transition-[width] duration-75 ${
+                          att.uploadStatus === 'ready' ? 'bg-emerald-500' : 'bg-sky-500'
+                        }`}
+                        style={{
+                          width: `${att.uploadStatus === 'ready' ? 100 : Math.max(4, Math.min(100, att.uploadProgress ?? 0))}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div
+                key={att.id}
+                className="relative flex items-center gap-2 rounded-xl border border-zinc-200 bg-white p-1.5 pe-2.5 text-xs dark:border-zinc-700 dark:bg-[#222227]"
+              >
+                {att.kind === 'image' && att.previewUrl ? (
+                  <img
+                    src={att.previewUrl}
+                    alt={att.name}
+                    referrerPolicy="no-referrer"
+                    className="h-10 w-10 rounded-lg object-cover"
+                  />
+                ) : (
+                  <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-zinc-200 dark:bg-zinc-800">
+                    <FileText className="h-5 w-5 text-purple-600 dark:text-purple-400" />
+                  </div>
+                )}
+                <div className="min-w-0 max-w-[140px]">
+                  <p className="truncate font-medium text-zinc-800 dark:text-zinc-200">{att.name}</p>
+                  <p className="text-[11px] text-zinc-500 tabular-nums">
+                    {att.kind !== 'image'
+                      ? `${att.mimeType === 'application/pdf' || /\.pdf$/i.test(att.name) ? 'PDF' : 'TXT'} · ${formatFileSize(att.size)}`
+                      : formatFileSize(att.size)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onRemoveAttachment(att.id)}
+                  aria-label={`${strings.removeAttachment}: ${att.name}`}
+                  className="ms-1 rounded-full border border-zinc-200 bg-white p-1 text-zinc-900 hover:bg-zinc-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )
+          )}
         </div>
       )}
 
@@ -353,6 +477,14 @@ export function Composer({
         className="hidden"
       />
       <input
+        ref={audioInputRef}
+        type="file"
+        accept={AUDIO_ACCEPT_ATTRIBUTE}
+        onChange={handleAudioFileChange}
+        data-testid="audio-file-input"
+        className="hidden"
+      />
+      <input
         ref={editImageInputRef}
         type="file"
         accept="image/*"
@@ -381,7 +513,7 @@ export function Composer({
           {plusMenuOpen && (
             <div
               role="menu"
-              className="absolute bottom-12 start-0 z-30 min-w-[215px] overflow-hidden rounded-2xl border border-zinc-200 bg-white py-1.5 shadow-xl text-zinc-900"
+              className="absolute bottom-12 start-0 z-30 min-w-[260px] overflow-hidden rounded-2xl border border-zinc-200 bg-white py-1.5 shadow-xl text-zinc-900"
             >
               <button
                 type="button"
@@ -421,11 +553,31 @@ export function Composer({
                 }}
                 className="flex w-full items-center justify-between gap-2.5 bg-white px-3.5 py-2 text-start text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-100"
               >
-                <span className="flex items-center gap-2.5">
+                <span className="flex items-center gap-2.5 whitespace-nowrap">
                   <FileText className="h-4 w-4 text-zinc-900" />
                   <span>{strings.filesOption}</span>
                 </span>
-                <span className="text-[10px] font-medium text-zinc-500">{strings.filesSubtitle}</span>
+                <span className="text-[10px] font-medium text-zinc-500 whitespace-nowrap">{strings.filesSubtitle}</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="plus-menu-audio-analysis"
+                onClick={() => {
+                  setPlusMenuOpen(false);
+                  onModeChange('chat');
+                  audioInputRef.current?.click();
+                }}
+                className="flex w-full items-center justify-between gap-2.5 bg-white px-3.5 py-2 text-start text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-100"
+              >
+                <span className="flex items-center gap-2.5 whitespace-nowrap">
+                  <Music className="h-4 w-4 text-sky-600" />
+                  <span>{strings.audioAnalysisOption}</span>
+                </span>
+                <span className="text-[10px] font-medium text-zinc-500 whitespace-nowrap">
+                  {strings.audioAnalysisSubtitle}
+                </span>
               </button>
 
               <button

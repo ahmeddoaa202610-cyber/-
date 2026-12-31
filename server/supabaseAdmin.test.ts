@@ -189,6 +189,7 @@ test('enforceDeviceAndFeaturePolicy blocks blocked devices and disabled features
               imagesEnabled: true,
               voiceEnabled: false,
               songsEnabled: false,
+              audioAnalysisEnabled: false,
               dailyImageLimit: 12,
             },
           },
@@ -232,6 +233,16 @@ test('enforceDeviceAndFeaturePolicy blocks blocked devices and disabled features
   });
   assert.equal(songsRes.allowed, false);
   assert.equal(songsRes.code, 'FEATURE_DISABLED');
+
+  const audioRes = await enforceDeviceAndFeaturePolicy({
+    deviceId: VALID_UUID_2,
+    feature: 'audioAnalysis',
+    language: 'ar',
+    env,
+    fetchFn: unblockedFetch,
+  });
+  assert.equal(audioRes.allowed, false);
+  assert.equal(audioRes.code, 'FEATURE_DISABLED');
 
   const imagesRes = await enforceDeviceAndFeaturePolicy({
     deviceId: VALID_UUID_2,
@@ -416,11 +427,19 @@ test('computeDeviceStats, parseAppSettingsRows, sanitizeSettingsInput, and admin
   assert.equal(devUpdate.device?.name, 'Renamed');
 
   const settingsUpdate = await updateAppSettingsByAdmin({
-    input: { announcement: 'تحديث جديد', imagesEnabled: true, voiceEnabled: true, songsEnabled: false, dailyImageLimit: 9 },
+    input: {
+      announcement: 'تحديث جديد',
+      imagesEnabled: true,
+      voiceEnabled: true,
+      songsEnabled: false,
+      audioAnalysisEnabled: false,
+      dailyImageLimit: 9,
+    },
     env,
     fetchFn: mockAdminFetch,
   });
   assert.equal(settingsUpdate.ok, true);
   assert.equal(settingsUpdate.settings?.dailyImageLimit, 9);
   assert.equal(settingsUpdate.settings?.songsEnabled, false);
+  assert.equal(settingsUpdate.settings?.audioAnalysisEnabled, false);
 });

@@ -124,7 +124,7 @@ const VOLUME_NUMERIC_RE =
 
 // Playlist / Mood requests
 const PLAYLIST_REQUEST_RE =
-  /^(?:(?:شغل|هات|ابدا|افتح|حط|اسمع)\s+(?:لي\s+|لنا\s+)?(?:قائمه|بلاي\s*ليست|بلايليست|ميكس|كولكشن|مجموعه)\s+(?:اغاني\s+|موسيقي\s+|مهرجانات\s+)?(.+)|(?:شغل|هات|اسمع)\s+(?:لي\s+|لنا\s+)?اغاني\s+(هادئه|هاديه|هادي|رايقه|رومانسيه|رومانسي|طرب|كلاسيك|حزينه|سعيده|حماسيه|رياضه|مذاكره|تركيز|شغل|قديمه|جديده)|(?:play|start)\s+(?:a\s+|the\s+)?(.+?)\s*(?:playlist|mix)|(?:play|start)\s+(?:playlist|mix)\s+(.+))$/i;
+  /^(?:(?:عايز|عاوز|نفسي|محتاج|حابب)\s+(?:اسمع\s+|تسمعني\s+)?)?(?:(?:شغل|شغلي|شغللي|شغلنا|تشغل|تشغلنا|هات|هاتلي|هاتلنا|سمعني|تسمعني|سمعنا|ابدا|افتح|حط|اسمع|عايز|عاوز)\s+(?:لي\s+|ليا\s+|لنا\s+)?(?:قائمه|بلاي\s*ليست|بلايليست|ميكس|كولكشن|مجموعه)\s+(?:اغاني\s+|موسيقي\s+|مهرجانات\s+)?(.+)|(?:شغل|شغلي|شغللي|شغلنا|تشغل|تشغلنا|هات|هاتلي|هاتلنا|سمعني|تسمعني|سمعنا|اسمع|عايز|عاوز)\s+(?:لي\s+|ليا\s+|لنا\s+)?اغاني\s+(هادئه|هاديه|هادي|رايقه|رومانسيه|رومانسي|طرب|كلاسيك|حزينه|سعيده|حماسيه|رياضه|مذاكره|تركيز|شغل|قديمه|جديده)|(?:play|start)\s+(?:a\s+|the\s+)?(.+?)\s*(?:playlist|mix)|(?:play|start)\s+(?:playlist|mix)\s+(.+))$/i;
 
 export function clampVolume(vol: number): number {
   if (!Number.isFinite(vol)) return 100;
@@ -287,7 +287,7 @@ export function parseAlexaMusicCommand(
         .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
         .replace(/[.,،!؟?]+$/g, '')
         .replace(
-          /^(?:(?:من\s+فضلك|لو\s+سمحت|بعد\s+[إا]ذنك)[،,\s]+)*(?:(?:يا\s+)?(?:[أا]حمد(?:\s+[أا]بو\s+النيل)?|[أا]بو\s+النيل)[،,\s]+)*(?:(?:شغ[ّل]?|هات|ابد[أا]|افتح|حط|اسمع)\s+(?:لي\s+|لنا\s+)?(?:قائمة|بلاي\s*ليست|بلايليست|ميكس|كولكشن|مجموعة)?\s*)/i,
+          /^(?:(?:من\s+فضلك|لو\s+سمحت|بعد\s+[إا]ذنك)[،,\s]+)*(?:(?:يا\s+)?(?:[أا]حمد(?:\s+[أا]بو\s+النيل)?|[أا]بو\s+النيل)[،,\s]+)*(?:(?:عايز|عاوز|نفسي|محتاج|حابب)\s+(?:[أا]سمع\s+|تسمعني\s+)?)?(?:(?:شغ[ّل]?(?:لي|ي|نا)?|تشغل(?:نا)?|هات(?:لي|لنا)?|سمعني|تسمعني|سمعنا|عايز|عاوز|ابد[أا]|افتح|حط|اسمع)\s+(?:لي\s+|ليا\s+|لنا\s+)?(?:قائمة|بلاي\s*ليست|بلايليست|ميكس|كولكشن|مجموعة)?\s*)/i,
           ''
         )
         .trim();
@@ -376,13 +376,15 @@ export const MUSIC_LIVE_TOOLS: Array<{ functionDeclarations: LiveToolDeclaration
     functionDeclarations: [
       {
         name: 'play_music',
-        description: 'Search and play a requested song, artist, or mahragan in the compact music player.',
+        description:
+          'Search YouTube and immediately play the first matching song, artist, mood, or mahragan in the compact music player. NEVER ask the user for a specific song name or artist — even for broad Egyptian or English requests like "هات مهرجان", "شغل أي حاجة", "أغنية حزينة", or "play anything", call this immediately with the user phrasing.',
         parameters: {
           type: 'OBJECT',
           properties: {
             query: {
               type: 'STRING',
-              description: 'Song title, artist name, or mahragan to search and play.',
+              description:
+                'Song title, artist name, mahragan, mood (e.g. "أغنية حزينة"), or broad phrase (e.g. "مهرجان", "أي حاجة") passed directly from the user request.',
             },
           },
           required: ['query'],

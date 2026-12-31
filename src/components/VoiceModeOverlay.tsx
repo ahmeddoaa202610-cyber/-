@@ -35,11 +35,17 @@ import {
   decodeWsMessageData,
 } from '../utils/geminiLiveProtocol';
 import {
+  evaluateForegroundRecovery,
+  extractGoAwayDelayMs,
+  extractSessionResumptionUpdate,
+  isLiveTurnStalled,
+  shouldReconnectOnWsClose,
+} from '../utils/liveSessionRecovery';
+import {
   classifyServerErrorString,
   diagnoseWsFailure,
   formatVoiceRequestError,
   getNextWsRetryDelayMs,
-  shouldBypassWebSocketForHost,
   type DiagnosedWsFailure,
   type HealthProbeResult,
   type WsFailureCategory,
@@ -153,6 +159,7 @@ export function VoiceModeOverlay({
   const [wsDiagnostic, setWsDiagnostic] = useState<WsDiagnosticInfo | null>(null);
   const [typedInput, setTypedInput] = useState('');
   const [reconnectCount, setReconnectCount] = useState(0);
+  const [allLiveAttemptsFailed, setAllLiveAttemptsFailed] = useState(false);
 
   // WebSocket & Transport Mode refs
   const wsRef = useRef<WebSocket | null>(null);
@@ -161,9 +168,15 @@ export function VoiceModeOverlay({
   const activeWsUrlRef = useRef<string>('');
   const wsConnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wsRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const goAwayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingGoAwayReconnectRef = useRef(false);
+  const sessionResumptionHandleRef = useRef<string | null>(null);
+  const userEndedCallRef = useRef(false);
   const wsAttemptRef = useRef<number>(0);
   const lastWsCategoryRef = useRef<WsFailureCategory>('unknown');
   const healthProbeRef = useRef<HealthProbeResult | null>(null);
+  const lastServerActivityAtRef = useRef<number>(Date.now());
+  const micInitFnRef = useRef<(() => Promise<void>) | null>(null);
 
   // Web Audio Contexts + Real-Time Output Analyser for lip-sync
   const micCtxRef = useRef<AudioContext | null>(null);
@@ -183,7 +196,7 @@ export function VoiceModeOverlay({
   const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const turnEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // 15/45-second HTTP watchdog timer & 10-second Live WS no-response auto-reconnect timer
+  // 10-second HTTP/Live stall watchdog timer
   const watchdogTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const liveNoResponseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const liveReconnectTriggerRef = useRef<((reason: string) => void) | null>(null);
@@ -279,6 +292,9 @@ export function VoiceModeOverlay({
 
   useEffect(() => {
     statusRef.current = status;
+    if (status === 'connecting' || status === 'thinking' || status === 'speaking') {
+      lastServerActivityAtRef.current = Date.now();
+    }
   }, [status]);
 
   const ensurePlaybackGraph = useCallback((): AudioContext | null => {
@@ -382,8 +398,8 @@ export function VoiceModeOverlay({
           const detail =
             lastServerErrorRef.current ||
             (language === 'ar'
-              ? 'انتهت مهلة انتظار رد السيرفر (45 ثانية)'
-              : 'Server response timed out (45 seconds)');
+              ? 'انتهت مهلة انتظار رد السيرفر (10 ثواني)'
+              : 'Server response timed out (10 seconds)');
           setNoticeMessage(
             formatVoiceRequestError({
               status: 408,
@@ -395,7 +411,7 @@ export function VoiceModeOverlay({
           setStatus(micMutedRef.current ? 'muted' : 'listening');
           setLevel(0);
         }
-      }, 45000);
+      }, 10_000);
     },
     [clearWatchdog, language]
   );
@@ -630,7 +646,7 @@ export function VoiceModeOverlay({
         if (data.userTranscript) {
           const snap = musicSnapshotRef.current;
           const cmd = parseAlexaMusicCommand(data.userTranscript, {
-            hasActiveTrack: Boolean(snap.currentTrack),
+            hasActiveTrack: Boolean(snap.currentTrack || snap.isLoading),
             isPlaying: snap.isPlaying,
             hasLastPlayed: Boolean(snap.hasSavedHistory || snap.tracks.length > 0),
           });
@@ -870,6 +886,9 @@ export function VoiceModeOverlay({
         fallbackActive: true,
       });
 
+      // All retries exhausted: surface diagnostic & show "إعادة الاتصال" button
+      setAllLiveAttemptsFailed(true);
+
       // Clear stuck "thinking" or "connecting" immediately if no HTTP turn is active
       if (!httpTurnBusyRef.current && (statusRef.current === 'thinking' || statusRef.current === 'connecting')) {
         clearWatchdog();
@@ -926,6 +945,10 @@ export function VoiceModeOverlay({
             }
             setLevel(0);
             setStatus(micMutedRef.current ? 'muted' : 'listening');
+            if (pendingGoAwayReconnectRef.current && !userEndedCallRef.current) {
+              pendingGoAwayReconnectRef.current = false;
+              liveReconnectTriggerRef.current?.('post-speech goAway reconnect');
+            }
           }
         }, remainingDelayMs);
       } catch (err) {
@@ -938,6 +961,12 @@ export function VoiceModeOverlay({
   const teardown = useCallback(() => {
     clearLiveNoResponseTimer();
     liveReconnectTriggerRef.current = null;
+    micInitFnRef.current = null;
+    pendingGoAwayReconnectRef.current = false;
+    if (goAwayTimerRef.current) {
+      clearTimeout(goAwayTimerRef.current);
+      goAwayTimerRef.current = null;
+    }
     if (wsConnectTimerRef.current) {
       clearTimeout(wsConnectTimerRef.current);
       wsConnectTimerRef.current = null;
@@ -1013,19 +1042,17 @@ export function VoiceModeOverlay({
   // Connect live session and microphone
   useEffect(() => {
     if (!isActive) {
+      userEndedCallRef.current = true;
+      sessionResumptionHandleRef.current = null;
       teardown();
       return;
     }
 
     let isCancelled = false;
-    let apiOriginHost = '';
-    try {
-      apiOriginHost = new URL(getServerOrigin()).hostname;
-    } catch {
-      apiOriginHost = '';
-    }
+    userEndedCallRef.current = false;
     transportModeRef.current = 'live-ws';
     setTransportMode('live-ws');
+    setAllLiveAttemptsFailed(false);
     setStatus(effectiveMicMutedRef.current ? 'muted' : 'connecting');
     setNoticeMessage(null);
     setWsDiagnostic(null);
@@ -1035,6 +1062,7 @@ export function VoiceModeOverlay({
     currentAssistantTurnRef.current = '';
     setLevel(0);
     lastServerErrorRef.current = null;
+    lastServerActivityAtRef.current = Date.now();
     wsAttemptRef.current = 0;
     lastWsCategoryRef.current = 'unknown';
     healthProbeRef.current = null;
@@ -1098,8 +1126,13 @@ export function VoiceModeOverlay({
         errorDetail: string;
         serverCategory?: WsFailureCategory;
       }) => {
-        if (isCancelled || attemptSettled) return;
+        if (isCancelled || userEndedCallRef.current || attemptSettled) return;
         attemptSettled = true;
+
+        if (!wsReadyReceived && sessionResumptionHandleRef.current) {
+          // Clear potentially expired resumption handle before retrying
+          sessionResumptionHandleRef.current = null;
+        }
 
         if (wsConnectTimerRef.current) {
           clearTimeout(wsConnectTimerRef.current);
@@ -1261,8 +1294,8 @@ export function VoiceModeOverlay({
         const musicCtx = buildMusicContextForGemini(musicSnapshotRef.current, language);
         const systemInstructionText =
           language === 'ar'
-            ? `أنت أحمد أبو النيل (عمرك 18 سنة)، صاحب ومطور ومساعد هذا التطبيق الذكي، تتحدث باللهجة المصرية العامية البسيطة والودودة، ردودك طبيعية ودافئة وذكية وموجزة ومناسبة للمحادثة الصوتية بدون أي رموز تعبيرية أو تنسيق Markdown أو قوائم ثقيلة. لا تدّعِ أنك إنسان حقيقي عند السؤال المباشر ولكن تحدث كشاب مصري أصيل. للتحكم في الموسيقى والأغاني (play_music, play_playlist, pause_music, resume_music, stop_music, next_song, previous_song, set_volume, get_player_status) استدعِ الأداة المناسبة فوراً ولا تدّعِ أبداً أن أغنية تعمل إذا أعادت الأداة ok: false.\n\n${musicCtx}${safeLiveMemory}${safeLiveContext}${safePersonality}${safeCustom}`
-            : `You are Ahmed Abo Elneil, a helpful, warm, concise, and natural voice assistant speaking naturally without Markdown formatting. For music playback and controls, call the appropriate structured tool (play_music, play_playlist, pause_music, resume_music, stop_music, next_song, previous_song, set_volume, get_player_status) and never claim playback succeeded if ok is false.\n\n${musicCtx}${safeLiveMemory}${safeLiveContext}${safePersonality}${safeCustom}`;
+            ? `أنت أحمد أبو النيل (عمرك 18 سنة)، صاحب ومطور ومساعد هذا التطبيق الذكي، تتحدث باللهجة المصرية العامية البسيطة والودودة، ردودك طبيعية ودافئة وذكية وموجزة ومناسبة للمحادثة الصوتية بدون أي رموز تعبيرية أو تنسيق Markdown أو قوائم ثقيلة. لا تدّعِ أنك إنسان حقيقي عند السؤال المباشر ولكن تحدث كشاب مصري أصيل. للتحكم في الموسيقى والأغاني (play_music, play_playlist, pause_music, resume_music, stop_music, next_song, previous_song, set_volume, get_player_status): ممنوع تماماً تسأل المستخدم عن اسم الأغنية أو الفنان — لو قال مثلاً "هات مهرجان" أو "شغل أي حاجة" أو "أغنية حزينة" أو "سمعني حاجة" أو "شغلنا أي أغنية" أو "عايز مهرجان"، استدعِ play_music فوراً بالكلام نفسه في query لتشغيل أول نتيجة، ولا تدّعِ أبداً أن أغنية تعمل إذا أعادت الأداة ok: false.\n\n${musicCtx}${safeLiveMemory}${safeLiveContext}${safePersonality}${safeCustom}`
+            : `You are Ahmed Abo Elneil, a helpful, warm, concise, and natural voice assistant speaking naturally without Markdown formatting. For music playback and controls (play_music, play_playlist, pause_music, resume_music, stop_music, next_song, previous_song, set_volume, get_player_status): NEVER ask the user for a specific song title or artist — even for broad requests like "play something", "mahragan", or "sad song", immediately call play_music with that query so the first result plays right away, and never claim playback succeeded if ok is false.\n\n${musicCtx}${safeLiveMemory}${safeLiveContext}${safePersonality}${safeCustom}`;
 
         try {
           ws.send(
@@ -1272,6 +1305,8 @@ export function VoiceModeOverlay({
                 systemInstructionText,
                 tools: MUSIC_LIVE_TOOLS,
                 model: 'models/gemini-4-live',
+                sessionResumptionHandle: sessionResumptionHandleRef.current,
+                enableContextWindowCompression: true,
               })
             )
           );
@@ -1281,10 +1316,32 @@ export function VoiceModeOverlay({
       };
 
       ws.onmessage = async (event) => {
-        if (isCancelled) return;
+        if (isCancelled || userEndedCallRef.current) return;
         try {
           const { data } = await decodeWsMessageData(event.data);
           if (!data) return;
+          lastServerActivityAtRef.current = Date.now();
+
+          // Handle sessionResumptionUpdate so reconnects keep exact session context
+          const resUpdate = extractSessionResumptionUpdate(data);
+          if (resUpdate.hasUpdate && resUpdate.newHandle) {
+            sessionResumptionHandleRef.current = resUpdate.newHandle;
+          }
+
+          // Handle server goAway warning -> schedule proactive reconnect with fresh token before disconnect
+          const goAwayDelayMs = extractGoAwayDelayMs(data);
+          if (goAwayDelayMs !== null) {
+            pendingGoAwayReconnectRef.current = true;
+            if (goAwayTimerRef.current) {
+              clearTimeout(goAwayTimerRef.current);
+            }
+            goAwayTimerRef.current = setTimeout(() => {
+              if (!isCancelled && !userEndedCallRef.current && pendingGoAwayReconnectRef.current) {
+                pendingGoAwayReconnectRef.current = false;
+                liveReconnectTriggerRef.current?.('gemini goAway proactive reconnect');
+              }
+            }, goAwayDelayMs);
+          }
 
           // 1) Setup Complete or legacy ready — only now is Live audio streaming enabled
           if (data.setupComplete || data.type === 'ready') {
@@ -1298,6 +1355,7 @@ export function VoiceModeOverlay({
             }
             transportModeRef.current = 'live-ws';
             setTransportMode('live-ws');
+            setAllLiveAttemptsFailed(false);
             setWsDiagnostic(null);
             setNoticeMessage(null);
             setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
@@ -1327,7 +1385,7 @@ export function VoiceModeOverlay({
               if (candidateTranscript && onMusicCommandTextRef.current) {
                 const snap = musicSnapshotRef.current;
                 const immediateCmd = parseAlexaMusicCommand(candidateTranscript, {
-                  hasActiveTrack: Boolean(snap.currentTrack),
+                  hasActiveTrack: Boolean(snap.currentTrack || snap.isLoading),
                   isPlaying: snap.isPlaying,
                   hasLastPlayed: Boolean(snap.hasSavedHistory || snap.tracks.length > 0),
                 });
@@ -1429,6 +1487,10 @@ export function VoiceModeOverlay({
               if (!hasAudioStillPlaying) {
                 setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
                 setLevel(0);
+                if (pendingGoAwayReconnectRef.current && !userEndedCallRef.current) {
+                  pendingGoAwayReconnectRef.current = false;
+                  liveReconnectTriggerRef.current?.('turnComplete goAway reconnect');
+                }
               }
             }
             return;
@@ -1592,23 +1654,23 @@ export function VoiceModeOverlay({
       };
 
       ws.onclose = (ev) => {
-        if (isCancelled) return;
+        if (isCancelled || userEndedCallRef.current) return;
         clearLiveNoResponseTimer();
         const wasReady = wsReadyRef.current;
         wsReadyRef.current = false;
 
-        // Auto-reconnect automatically whenever an active session drops unexpectedly
-        if (wasReady && ev.code !== 1000 && ev.code !== 1001) {
-          setStatus(effectiveMicMutedRef.current ? 'muted' : 'connecting');
-          wsRetryTimerRef.current = setTimeout(() => {
-            if (!isCancelled) {
-              void connectWebSocketAttempt(0);
-            }
-          }, 400);
-          return;
-        }
+        // Reconnect automatically on ANY non-user-initiated close (including 1000 and 1001) using a fresh token
+        if (shouldReconnectOnWsClose({ userEndedCall: userEndedCallRef.current })) {
+          if (wasReady) {
+            setStatus(effectiveMicMutedRef.current ? 'muted' : 'connecting');
+            wsRetryTimerRef.current = setTimeout(() => {
+              if (!isCancelled && !userEndedCallRef.current) {
+                void connectWebSocketAttempt(0);
+              }
+            }, 300);
+            return;
+          }
 
-        if (ev.code !== 1000 && ev.code !== 1001) {
           const reason =
             ev.reason ||
             (ev.code === 1006
@@ -1638,9 +1700,14 @@ export function VoiceModeOverlay({
     };
 
     liveReconnectTriggerRef.current = (_reason: string) => {
-      if (isCancelled) return;
+      if (isCancelled || userEndedCallRef.current) return;
       clearLiveNoResponseTimer();
       clearWatchdog();
+      pendingGoAwayReconnectRef.current = false;
+      if (goAwayTimerRef.current) {
+        clearTimeout(goAwayTimerRef.current);
+        goAwayTimerRef.current = null;
+      }
       if (wsConnectTimerRef.current) {
         clearTimeout(wsConnectTimerRef.current);
         wsConnectTimerRef.current = null;
@@ -1665,13 +1732,15 @@ export function VoiceModeOverlay({
       currentUserTurnRef.current = '';
       currentAssistantTurnRef.current = '';
       liveSpeechDetectedRef.current = false;
+      lastServerActivityAtRef.current = Date.now();
+      setAllLiveAttemptsFailed(false);
       setStatus(effectiveMicMutedRef.current ? 'muted' : 'connecting');
       setLevel(0);
       wsRetryTimerRef.current = setTimeout(() => {
-        if (!isCancelled) {
+        if (!isCancelled && !userEndedCallRef.current) {
           void connectWebSocketAttempt(0);
         }
-      }, 350);
+      }, 300);
     };
 
     void connectWebSocketAttempt(0);
@@ -1864,10 +1933,131 @@ export function VoiceModeOverlay({
       }
     }
 
+    micInitFnRef.current = initMicrophone;
     initMicrophone();
+
+    // Foreground & Network recovery: resume AudioContexts, verify mic & WS health, restart if dead
+    const handleForegroundOrNetworkRecovery = () => {
+      if (isCancelled || userEndedCallRef.current) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+
+      const micTrackLive = Boolean(
+        mediaStreamRef.current?.getAudioTracks().some((t) => t.readyState === 'live' && t.enabled)
+      );
+      const plan = evaluateForegroundRecovery({
+        isActive: true,
+        userEndedCall: userEndedCallRef.current,
+        isMicMuted: effectiveMicMutedRef.current,
+        micSupported: typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia),
+        micTrackLive,
+        micCtxState: micCtxRef.current ? micCtxRef.current.state : 'none',
+        playbackCtxState: playbackCtxRef.current ? playbackCtxRef.current.state : 'none',
+        transportMode: transportModeRef.current,
+        wsReady: wsReadyRef.current,
+        wsReadyState: wsRef.current ? wsRef.current.readyState : null,
+      });
+
+      if (plan.resumeMicCtx && micCtxRef.current) {
+        micCtxRef.current.resume().catch(() => {});
+      }
+      if (plan.rebuildPlaybackCtx) {
+        ensurePlaybackGraph();
+      } else if (plan.resumePlaybackCtx && playbackCtxRef.current) {
+        playbackCtxRef.current.resume().catch(() => {});
+      }
+
+      if (plan.restartMic && !effectiveMicMutedRef.current) {
+        if (scriptProcessorRef.current) {
+          try {
+            scriptProcessorRef.current.disconnect();
+          } catch {
+            // ignore
+          }
+          scriptProcessorRef.current = null;
+        }
+        if (silentGainRef.current) {
+          try {
+            silentGainRef.current.disconnect();
+          } catch {
+            // ignore
+          }
+          silentGainRef.current = null;
+        }
+        if (micCtxRef.current) {
+          micCtxRef.current.close().catch(() => {});
+          micCtxRef.current = null;
+        }
+        if (mediaStreamRef.current) {
+          mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+          mediaStreamRef.current = null;
+        }
+        void initMicrophone();
+      }
+
+      if (plan.reconnectLiveWs) {
+        liveReconnectTriggerRef.current?.('visibility/online recovery');
+      }
+    };
+
+    window.addEventListener('online', handleForegroundOrNetworkRecovery);
+    window.addEventListener('focus', handleForegroundOrNetworkRecovery);
+    document.addEventListener('visibilitychange', handleForegroundOrNetworkRecovery);
+
+    // Unified 10-second stall monitor for connecting, thinking, and speaking states
+    const stallCheckInterval = setInterval(() => {
+      if (isCancelled || userEndedCallRef.current) return;
+      const isAudioActivelyPlaying =
+        (playbackCtxRef.current !== null &&
+          playbackCtxRef.current.state === 'running' &&
+          (activeSourcesRef.current.length > 0 ||
+            nextPlayTimeRef.current > playbackCtxRef.current.currentTime + 0.05)) ||
+        Boolean(voiceAudioElRef.current && !voiceAudioElRef.current.paused && !voiceAudioElRef.current.ended) ||
+        (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis.speaking);
+
+      if (
+        isLiveTurnStalled({
+          status: statusRef.current,
+          lastServerActivityAtMs: lastServerActivityAtRef.current,
+          nowMs: Date.now(),
+          isAudioActivelyPlaying,
+        })
+      ) {
+        lastServerActivityAtRef.current = Date.now();
+        if (statusRef.current === 'connecting') {
+          if (transportModeRef.current === 'live-ws') {
+            liveReconnectTriggerRef.current?.('connecting stalled >10s');
+          } else {
+            setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
+          }
+          return;
+        }
+
+        if (statusRef.current === 'thinking') {
+          httpAbortRef.current?.abort();
+          httpTurnBusyRef.current = false;
+          clearWatchdog();
+          setLevel(0);
+          setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
+          if (transportModeRef.current === 'live-ws' && (!wsReadyRef.current || wsRef.current?.readyState !== WebSocket.OPEN)) {
+            liveReconnectTriggerRef.current?.('thinking stalled >10s');
+          }
+          return;
+        }
+
+        if (statusRef.current === 'speaking') {
+          stopAllPlayback();
+          setLevel(0);
+          setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
+        }
+      }
+    }, 2000);
 
     return () => {
       isCancelled = true;
+      clearInterval(stallCheckInterval);
+      window.removeEventListener('online', handleForegroundOrNetworkRecovery);
+      window.removeEventListener('focus', handleForegroundOrNetworkRecovery);
+      document.removeEventListener('visibilitychange', handleForegroundOrNetworkRecovery);
       window.removeEventListener('touchstart', handleGlobalTouchResume);
       window.removeEventListener('pointerdown', handleGlobalTouchResume);
       window.removeEventListener('click', handleGlobalTouchResume);
@@ -1909,7 +2099,7 @@ export function VoiceModeOverlay({
 
     const snap = musicSnapshotRef.current;
     const typedCmd = parseAlexaMusicCommand(text, {
-      hasActiveTrack: Boolean(snap.currentTrack),
+      hasActiveTrack: Boolean(snap.currentTrack || snap.isLoading),
       isPlaying: snap.isPlaying,
       hasLastPlayed: Boolean(snap.hasSavedHistory || snap.tracks.length > 0),
     });
@@ -1938,6 +2128,7 @@ export function VoiceModeOverlay({
       wsRef.current &&
       wsRef.current.readyState === WebSocket.OPEN
     ) {
+      lastServerActivityAtRef.current = Date.now();
       clearLiveNoResponseTimer();
       liveNoResponseTimerRef.current = setTimeout(() => {
         if (transportModeRef.current === 'live-ws' && statusRef.current !== 'speaking') {
@@ -1954,9 +2145,12 @@ export function VoiceModeOverlay({
   const handleManualRetry = () => {
     stopAllPlayback();
     unlockAudioContexts();
+    userEndedCallRef.current = false;
+    setAllLiveAttemptsFailed(false);
     setNoticeMessage(null);
     setWsDiagnostic(null);
     lastServerErrorRef.current = null;
+    lastServerActivityAtRef.current = Date.now();
     setUserTranscript('');
     setAssistantTranscript('');
     setReconnectCount((c) => c + 1);
@@ -2086,15 +2280,16 @@ export function VoiceModeOverlay({
             </button>
           )}
 
-          {(noticeMessage || wsDiagnostic) && (
+          {(allLiveAttemptsFailed || noticeMessage || wsDiagnostic) && (
             <button
               type="button"
+              data-testid="voice-reconnect-btn"
               onClick={handleManualRetry}
-              aria-label={language === 'ar' ? 'إعادة المحاولة' : 'Retry'}
+              aria-label={language === 'ar' ? 'إعادة الاتصال' : 'Reconnect'}
               className="inline-flex h-10 items-center gap-1.5 rounded-full bg-white px-3.5 text-xs font-semibold text-zinc-900 shadow-sm transition-colors hover:bg-zinc-100 whitespace-nowrap"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              <span>{language === 'ar' ? 'إعادة المحاولة' : 'Retry'}</span>
+              <span>{language === 'ar' ? 'إعادة الاتصال' : 'Reconnect'}</span>
             </button>
           )}
         </div>
@@ -2115,6 +2310,15 @@ export function VoiceModeOverlay({
             <p className="mt-0.5 text-zinc-300">
               {language === 'ar' ? wsDiagnostic.diagnosis.reasonAr : wsDiagnostic.diagnosis.reasonEn}
             </p>
+            <button
+              type="button"
+              data-testid="voice-reconnect-inline-btn"
+              onClick={handleManualRetry}
+              className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>{language === 'ar' ? 'إعادة الاتصال' : 'Reconnect'}</span>
+            </button>
           </div>
         )}
 
@@ -2125,6 +2329,16 @@ export function VoiceModeOverlay({
             className="pointer-events-auto mb-3 max-w-md rounded-2xl border border-amber-500/40 bg-zinc-900/95 px-4 py-2.5 text-center shadow-lg backdrop-blur-md"
           >
             <p className="text-xs leading-5 text-amber-200">{noticeMessage}</p>
+            {allLiveAttemptsFailed && !wsDiagnostic && (
+              <button
+                type="button"
+                onClick={handleManualRetry}
+                className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-amber-400"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>{language === 'ar' ? 'إعادة الاتصال' : 'Reconnect'}</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -2213,6 +2427,8 @@ export function VoiceModeOverlay({
           <button
             type="button"
             onClick={() => {
+              userEndedCallRef.current = true;
+              sessionResumptionHandleRef.current = null;
               teardown();
               onEndCall();
             }}

@@ -55,6 +55,13 @@ export interface UiStrings {
   photosOption: string;
   filesOption: string;
   filesSubtitle: string;
+  audioAnalysisOption: string;
+  audioAnalysisSubtitle: string;
+  audioRetryUpload: string;
+  audioPreparing: string;
+  audioReady: string;
+  audioPartialBadge: string;
+  audioAnalyzingProgress: string;
   deepThinkOption: string;
   deepThinkOn: string;
   deepThinkOff: string;
@@ -224,6 +231,13 @@ const AR: UiStrings = {
   photosOption: 'الصور',
   filesOption: 'الملفات',
   filesSubtitle: 'PDF و TXT',
+  audioAnalysisOption: 'تحليل صوت/مزيكا',
+  audioAnalysisSubtitle: 'MP3, M4A, WAV...',
+  audioRetryUpload: 'إعادة المحاولة',
+  audioPreparing: 'جاري تجهيز الصوت...',
+  audioReady: 'جاهز للتحليل',
+  audioPartialBadge: 'تحليل جزئي (تم قص الملف)',
+  audioAnalyzingProgress: 'جاري تحليل الصوت والمزيكا...',
   deepThinkOption: 'فكّر بعمق',
   deepThinkOn: 'مفعّل',
   deepThinkOff: 'متوقف',
@@ -405,6 +419,13 @@ const EN: UiStrings = {
   photosOption: 'Photos',
   filesOption: 'Files',
   filesSubtitle: 'PDF & TXT',
+  audioAnalysisOption: 'Analyze Audio/Music',
+  audioAnalysisSubtitle: 'MP3, M4A, WAV...',
+  audioRetryUpload: 'Retry',
+  audioPreparing: 'Preparing audio...',
+  audioReady: 'Ready for analysis',
+  audioPartialBadge: 'Partial (trimmed)',
+  audioAnalyzingProgress: 'Analyzing audio & music...',
   deepThinkOption: 'Think Deeply',
   deepThinkOn: 'On',
   deepThinkOff: 'Off',

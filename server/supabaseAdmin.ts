@@ -23,6 +23,7 @@ export interface AppGlobalSettings {
   imagesEnabled: boolean;
   voiceEnabled: boolean;
   songsEnabled: boolean;
+  audioAnalysisEnabled: boolean;
   dailyImageLimit: number;
   updatedAt?: string | null;
 }
@@ -32,11 +33,12 @@ export const DEFAULT_APP_GLOBAL_SETTINGS: AppGlobalSettings = {
   imagesEnabled: true,
   voiceEnabled: true,
   songsEnabled: true,
+  audioAnalysisEnabled: true,
   dailyImageLimit: 5,
   updatedAt: null,
 };
 
-export type AppFeatureType = 'chat' | 'images' | 'voice' | 'songs' | 'video';
+export type AppFeatureType = 'chat' | 'images' | 'voice' | 'songs' | 'video' | 'audioAnalysis';
 
 export interface PolicyEnforcementResult {
   allowed: boolean;
@@ -310,6 +312,8 @@ export function sanitizeSettingsInput(raw: unknown): AppGlobalSettings {
   const imagesEnabled = typeof src.imagesEnabled === 'boolean' ? src.imagesEnabled : true;
   const voiceEnabled = typeof src.voiceEnabled === 'boolean' ? src.voiceEnabled : true;
   const songsEnabled = typeof src.songsEnabled === 'boolean' ? src.songsEnabled : true;
+  const audioAnalysisEnabled =
+    typeof src.audioAnalysisEnabled === 'boolean' ? src.audioAnalysisEnabled : true;
 
   let dailyImageLimit = DEFAULT_APP_GLOBAL_SETTINGS.dailyImageLimit;
   const numericLimit = Number(src.dailyImageLimit);
@@ -322,6 +326,7 @@ export function sanitizeSettingsInput(raw: unknown): AppGlobalSettings {
     imagesEnabled,
     voiceEnabled,
     songsEnabled,
+    audioAnalysisEnabled,
     dailyImageLimit,
     updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : null,
   };
@@ -370,6 +375,10 @@ export function parseAppSettingsRows(
     if (typeof f.voice === 'boolean') resolved.voiceEnabled = f.voice;
     if (typeof f.songsEnabled === 'boolean') resolved.songsEnabled = f.songsEnabled;
     if (typeof f.songs === 'boolean') resolved.songsEnabled = f.songs;
+    if (typeof f.audioAnalysisEnabled === 'boolean') {
+      resolved.audioAnalysisEnabled = f.audioAnalysisEnabled;
+    }
+    if (typeof f.audioAnalysis === 'boolean') resolved.audioAnalysisEnabled = f.audioAnalysis;
   }
 
   const limitRow = byKey.get('daily_image_limit')?.value;
@@ -733,6 +742,21 @@ export async function enforceDeviceAndFeaturePolicy({
     };
   }
 
+  if (feature === 'audioAnalysis' && !settings.audioAnalysisEnabled) {
+    return {
+      allowed: false,
+      status: 403,
+      code: 'FEATURE_DISABLED',
+      error:
+        language === 'ar'
+          ? 'تم إيقاف ميزة تحليل الصوت والمزيكا مؤقتاً من قِبل الإدارة.'
+          : 'Audio analysis is currently disabled by the administrator.',
+      settings,
+      device,
+      dbConnected: settingsRes.dbConnected,
+    };
+  }
+
   return {
     allowed: true,
     status: 200,
@@ -985,6 +1009,7 @@ export async function updateAppSettingsByAdmin({
     imagesEnabled: sanitized.imagesEnabled,
     voiceEnabled: sanitized.voiceEnabled,
     songsEnabled: sanitized.songsEnabled,
+    audioAnalysisEnabled: sanitized.audioAnalysisEnabled,
     dailyImageLimit: sanitized.dailyImageLimit,
   };
 

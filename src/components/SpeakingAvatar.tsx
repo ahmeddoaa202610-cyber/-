@@ -11,6 +11,12 @@ import {
   type VisemeId,
   type VisemeTarget,
 } from '../utils/lipSync';
+import {
+  AVATAR_IDLE_VIDEO_URL,
+  AVATAR_TALKING_VIDEO_URL,
+  getAvatarMediaMode,
+  probeDualAvatarVideos,
+} from '../utils/avatarVideo';
 
 export const AHMED_LIVE_PORTRAIT_URL = '/assets/ahmed-live-portrait.png';
 export const AHMED_AVATAR_FALLBACK_URL = '/assets/ahmed-avatar.webp';
@@ -51,9 +57,15 @@ export function SpeakingAvatar({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const idleVideoRef = useRef<HTMLVideoElement | null>(null);
+  const talkingVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const [imageReady, setImageReady] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
+  const [hasDualVideos, setHasDualVideos] = useState(false);
+  const [videoErrored, setVideoErrored] = useState(false);
+
+  const avatarMode = getAvatarMediaMode({ hasVideos: hasDualVideos, videoErrored });
 
   // Refs updated every render without restarting the 60fps animation loop
   const visemeStateRef = useRef<VisemeTarget>({ ...REST_VISEME_STATE });
@@ -76,7 +88,26 @@ export function SpeakingAvatar({
   const lastBlinkStartRef = useRef(0);
   const isDoubleBlinkRef = useRef(false);
 
-  // Load portrait image once with fallback
+  // Probe optional /avatar/talking.mp4 & /avatar/idle.mp4 without triggering SW precaching
+  useEffect(() => {
+    let active = true;
+    void probeDualAvatarVideos().then((available) => {
+      if (!active) return;
+      setHasDualVideos(available);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Ensure both dual avatar videos stay actively playing across state switches
+  useEffect(() => {
+    if (avatarMode !== 'video') return;
+    idleVideoRef.current?.play().catch(() => {});
+    talkingVideoRef.current?.play().catch(() => {});
+  }, [avatarMode, isSpeaking]);
+
+  // Load portrait image once with fallback (used when dual videos are unavailable or fail)
   useEffect(() => {
     let active = true;
     const img = new Image();
@@ -110,9 +141,9 @@ export function SpeakingAvatar({
     };
   }, []);
 
-  // Main 60fps render & animation loop (mounted once when image is ready — zero React state churn!)
+  // Main 60fps render & animation loop (disabled automatically when dual video mode is active)
   useEffect(() => {
-    if (!imageReady) return;
+    if (!imageReady || avatarMode === 'video') return;
 
     let rafId: number | null = null;
     let lastTs = performance.now();
@@ -363,7 +394,7 @@ export function SpeakingAvatar({
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
     };
-  }, [imageReady, analyserNodeRef, textVisemeRef]);
+  }, [imageReady, avatarMode, analyserNodeRef, textVisemeRef]);
 
   // Resize canvas according to container dimensions and devicePixelRatio
   const updateCanvasSize = useCallback(() => {
@@ -383,12 +414,13 @@ export function SpeakingAvatar({
   }, []);
 
   useEffect(() => {
+    if (avatarMode === 'video') return;
     updateCanvasSize();
     window.addEventListener('resize', updateCanvasSize);
     return () => {
       window.removeEventListener('resize', updateCanvasSize);
     };
-  }, [updateCanvasSize]);
+  }, [updateCanvasSize, avatarMode]);
 
   const haloScale = isSpeaking
     ? 1.04 + audioLevel * 0.1
@@ -417,6 +449,7 @@ export function SpeakingAvatar({
     <div
       ref={containerRef}
       data-testid="live-speaking-avatar"
+      data-avatar-mode={avatarMode}
       data-speaking={isSpeaking ? 'true' : 'false'}
       data-mouth-open="0.00"
       data-viseme="rest"
@@ -436,34 +469,70 @@ export function SpeakingAvatar({
           : 'relative flex h-[250px] w-[250px] items-center justify-center rounded-2xl sm:h-[290px] sm:w-[290px]'
       } ${className}`}
     >
-      {/* Real-Time 60fps Viseme Animated Canvas Avatar */}
-      <canvas
-        ref={canvasRef}
-        aria-hidden="true"
-        className="absolute inset-0 h-full w-full object-cover transition-opacity duration-300"
-        style={{
-          opacity: imageReady ? 1 : 0,
-        }}
-      />
+      {avatarMode === 'video' ? (
+        <>
+          {/* Dual-video mode (muted, loop, playsInline, smooth crossfade, zero canvas mouth drawing) */}
+          <video
+            ref={idleVideoRef}
+            data-testid="avatar-video-idle"
+            src={AVATAR_IDLE_VIDEO_URL}
+            muted
+            loop
+            playsInline
+            autoPlay
+            preload="auto"
+            aria-hidden="true"
+            onError={() => setVideoErrored(true)}
+            className="pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ease-in-out"
+            style={{ opacity: isSpeaking ? 0 : 1 }}
+          />
+          <video
+            ref={talkingVideoRef}
+            data-testid="avatar-video-talking"
+            src={AVATAR_TALKING_VIDEO_URL}
+            muted
+            loop
+            playsInline
+            autoPlay
+            preload="auto"
+            aria-hidden="true"
+            onError={() => setVideoErrored(true)}
+            className="pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ease-in-out"
+            style={{ opacity: isSpeaking ? 1 : 0 }}
+          />
+        </>
+      ) : (
+        <>
+          {/* Real-Time 60fps Viseme Animated Canvas Avatar */}
+          <canvas
+            ref={canvasRef}
+            aria-hidden="true"
+            className="absolute inset-0 h-full w-full object-cover transition-opacity duration-300"
+            style={{
+              opacity: imageReady ? 1 : 0,
+            }}
+          />
 
-      {/* Fallback image while loading */}
-      {!imageFailed && !imageReady && (
-        <img
-          src={AHMED_LIVE_PORTRAIT_URL}
-          alt="أحمد أبو النيل"
-          draggable={false}
-          className="absolute inset-0 h-full w-full object-cover"
-        />
-      )}
+          {/* Fallback image while loading */}
+          {!imageFailed && !imageReady && (
+            <img
+              src={AHMED_LIVE_PORTRAIT_URL}
+              alt="أحمد أبو النيل"
+              draggable={false}
+              className="absolute inset-0 h-full w-full object-cover"
+            />
+          )}
 
-      {/* Error fallback */}
-      {imageFailed && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-zinc-950 text-white">
-          <div className="flex h-24 w-24 items-center justify-center rounded-full bg-amber-500/20 text-3xl font-bold text-amber-400">
-            أ
-          </div>
-          <p className="mt-3 text-sm text-zinc-300">أحمد أبو النيل</p>
-        </div>
+          {/* Error fallback */}
+          {imageFailed && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center bg-zinc-950 text-white">
+              <div className="flex h-24 w-24 items-center justify-center rounded-full bg-amber-500/20 text-3xl font-bold text-amber-400">
+                أ
+              </div>
+              <p className="mt-3 text-sm text-zinc-300">أحمد أبو النيل</p>
+            </div>
+          )}
+        </>
       )}
 
       {/* Audio Reactive Glow Halo along the perimeter */}

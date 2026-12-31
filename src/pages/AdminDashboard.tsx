@@ -17,6 +17,7 @@ import {
   Smartphone,
   Sparkles,
   Volume2,
+  AudioLines,
   Music,
   Image as ImageIcon,
   Trash2,
@@ -39,6 +40,7 @@ interface AdminSettings {
   imagesEnabled: boolean;
   voiceEnabled: boolean;
   songsEnabled: boolean;
+  audioAnalysisEnabled: boolean;
   dailyImageLimit: number;
   updatedAt?: string | null;
 }
@@ -66,6 +68,7 @@ const DEFAULT_SETTINGS_STATE: AdminSettings = {
   imagesEnabled: true,
   voiceEnabled: true,
   songsEnabled: true,
+  audioAnalysisEnabled: true,
   dailyImageLimit: 5,
 };
 
@@ -153,6 +156,7 @@ export default function AdminDashboard() {
       imagesEnabled: data.settings?.imagesEnabled ?? true,
       voiceEnabled: data.settings?.voiceEnabled ?? true,
       songsEnabled: data.settings?.songsEnabled ?? true,
+      audioAnalysisEnabled: data.settings?.audioAnalysisEnabled ?? true,
       dailyImageLimit:
         typeof data.settings?.dailyImageLimit === 'number' ? data.settings.dailyImageLimit : 5,
       updatedAt: data.settings?.updatedAt ?? null,
@@ -350,6 +354,7 @@ export default function AdminDashboard() {
             imagesEnabled: settingsDraft.imagesEnabled,
             voiceEnabled: settingsDraft.voiceEnabled,
             songsEnabled: settingsDraft.songsEnabled,
+            audioAnalysisEnabled: settingsDraft.audioAnalysisEnabled,
             dailyImageLimit: Math.max(0, Math.min(1000, Math.floor(Number(settingsDraft.dailyImageLimit) || 0))),
           },
         }),
@@ -775,6 +780,32 @@ export default function AdminDashboard() {
                   }`}
                 >
                   {settingsDraft.songsEnabled ? 'مفعّل' : 'متوقف'}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-zinc-50/70 px-3.5 py-3 dark:border-zinc-800 dark:bg-zinc-900/60">
+                <div className="flex items-center gap-2 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  <AudioLines className="h-4 w-4 text-sky-500" />
+                  <span>تحليل الصوت والمزيكا</span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  data-testid="admin-toggle-audio-analysis"
+                  aria-checked={settingsDraft.audioAnalysisEnabled}
+                  onClick={() =>
+                    setSettingsDraft((prev) => ({
+                      ...prev,
+                      audioAnalysisEnabled: !prev.audioAnalysisEnabled,
+                    }))
+                  }
+                  className={`min-h-[34px] min-w-[64px] rounded-lg border px-2.5 text-xs font-bold transition-colors ${
+                    settingsDraft.audioAnalysisEnabled
+                      ? 'border-emerald-500 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                      : 'border-zinc-300 bg-white text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400'
+                  }`}
+                >
+                  {settingsDraft.audioAnalysisEnabled ? 'مفعّل' : 'متوقف'}
                 </button>
               </div>
 

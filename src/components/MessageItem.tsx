@@ -7,6 +7,7 @@ import {
   Image as ImageIcon,
   Loader2,
   MoreVertical,
+  Music,
   Pause,
   Play,
   RefreshCw,
@@ -215,6 +216,21 @@ export const MessageItem = memo(function MessageItem({
                     referrerPolicy="no-referrer"
                     className="h-32 w-auto max-w-[220px] rounded-xl border border-zinc-700 object-cover"
                   />
+                ) : att.kind === 'audio' ? (
+                  <div
+                    key={att.id}
+                    data-testid="message-audio-attachment"
+                    className="inline-flex items-center gap-2 rounded-xl border border-sky-700/70 bg-sky-950/75 px-3 py-2 text-xs text-zinc-100"
+                  >
+                    <Music className="h-4 w-4 shrink-0 text-sky-300" />
+                    <span className="max-w-[180px] truncate font-medium">{att.name}</span>
+                    <span className="text-sky-200/80 tabular-nums">{formatFileSize(att.size)}</span>
+                    {att.trimmedPartial && (
+                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                        {strings.audioPartialBadge}
+                      </span>
+                    )}
+                  </div>
                 ) : (
                   <div
                     key={att.id}

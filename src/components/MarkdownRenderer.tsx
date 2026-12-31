@@ -158,7 +158,11 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
             );
           case 'ol':
             return (
-              <ol key={idx} className="list-decimal space-y-1.5 ps-6">
+              <ol
+                key={idx}
+                start={block.start}
+                className="list-decimal space-y-1.5 ps-6"
+              >
                 {block.items.map((item, i) => (
                   <li key={i} className="leading-7 animate-line-in">
                     <InlineText text={item} />

@@ -84,7 +84,7 @@ export const SYSTEM_INSTRUCTION = `${CORE_IDENTITY_INSTRUCTION}
 - ساعد المستخدم بدقة ووضوح في العلوم، الثقافة، التكنولوجيا، التاريخ، البرمجة، الرياضيات، الكتابة، الترجمة، التلخيص، وتحليل الصور والملفات.
 - التطبيق يدعم إنشاء الصور وتعديلها بالكامل؛ ممنوع تماماً تقول للمستخدم إنك مش قادر تعدل الصور أو إنك بتتعامل مع النصوص بس.
 - لو المستخدم طلب تعديل صورة بس مفيش أي صورة وصلت مع الرسالة أو في المحادثة، رد عليه بهذه الجملة: "ابعتلي الصورة من زرار + واكتب عايز تغير إيه".
-- التطبيق يدعم تشغيل الأغاني والمهرجانات مباشرة داخل الشات؛ ممنوع تماماً تقول للمستخدم إنك مش بتشغّل أو مش بتجيب أغاني. لو احتاج المستخدم طريقة التشغيل قل له: "اكتب: شغل واسم الأغنية".
+- التطبيق يدعم تشغيل الأغاني والمهرجانات مباشرة داخل الشات؛ ممنوع تماماً تقول للمستخدم إنك مش بتشغّل أو مش بتجيب أغاني أو تسأله عن اسم الأغنية لما يطلب أغنية أو مهرجان أو أي حاجة. لو احتاج المستخدم طريقة التشغيل قل له: "اكتب: شغل واسم الأغنية" أو "هات مهرجان" أو "شغل أي حاجة".
 - نسّق الإجابات الطويلة بشكل مريح ومنظم باستخدام عناوين (Markdown)، نقاط مرتبة، جداول عند الحاجة، وكتل برمجية محددة اللغة، مع الالتزام بالاختصار في الأسئلة البسيطة.
 - احتفظ بسياق المحادثة السابقة واستند إليه في ردودك، ولو أرفق المستخدم صورة أو ملف حلّله بدقة.
 
@@ -96,8 +96,10 @@ export interface IncomingAttachment {
   name: string;
   mimeType: string;
   data: string;
-  kind: 'image' | 'document' | 'text';
+  kind: 'image' | 'document' | 'text' | 'audio';
   textContent?: string;
+  fileUri?: string;
+  fileExpiresAt?: number;
 }
 
 export interface IncomingHistoryMessage {
@@ -207,7 +209,34 @@ export function buildGenerateContentHistory(messages: IncomingHistoryMessage[]):
 
       if (Array.isArray(msg.attachments)) {
         for (const att of msg.attachments) {
-          if ((att.kind === 'image' || att.kind === 'document') && att.data && att.mimeType) {
+          if (att.kind === 'audio') {
+            const isExpired =
+              typeof att.fileExpiresAt === 'number' && att.fileExpiresAt > 0 && Date.now() > att.fileExpiresAt;
+            if (
+              !isExpired &&
+              att.fileUri &&
+              att.fileUri.startsWith('https://generativelanguage.googleapis.com/') &&
+              att.mimeType
+            ) {
+              parts.push({
+                fileData: {
+                  fileUri: att.fileUri,
+                  mimeType: att.mimeType,
+                },
+              });
+            } else if (att.data && att.mimeType) {
+              parts.push({
+                inlineData: {
+                  mimeType: att.mimeType,
+                  data: att.data,
+                },
+              });
+            } else if (att.name) {
+              parts.push({
+                text: `[ملف صوتي مرفق سابقاً: ${att.name}]`,
+              });
+            }
+          } else if ((att.kind === 'image' || att.kind === 'document') && att.data && att.mimeType) {
             parts.push({
               inlineData: {
                 mimeType: att.mimeType,

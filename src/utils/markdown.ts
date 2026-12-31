@@ -3,7 +3,7 @@ export type MarkdownBlock =
   | { type: 'code'; language: string; code: string }
   | { type: 'blockquote'; text: string }
   | { type: 'ul'; items: string[] }
-  | { type: 'ol'; items: string[] }
+  | { type: 'ol'; items: string[]; start?: number }
   | { type: 'table'; headers: string[]; rows: string[][] }
   | { type: 'hr' }
   | { type: 'paragraph'; text: string };
@@ -112,13 +112,15 @@ export function parseMarkdownBlocks(source: string): MarkdownBlock[] {
     }
 
     // Ordered list
-    if (/^\s*\d+[.)]\s+/.test(line)) {
+    const olStartMatch = line.match(/^\s*(\d+)[.)]\s+/);
+    if (olStartMatch) {
+      const start = Number.parseInt(olStartMatch[1], 10);
       const items: string[] = [];
       while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
         items.push(lines[i].replace(/^\s*\d+[.)]\s+/, '').trim());
         i += 1;
       }
-      blocks.push({ type: 'ol', items });
+      blocks.push({ type: 'ol', items, start: Number.isFinite(start) && start > 1 ? start : undefined });
       continue;
     }
 

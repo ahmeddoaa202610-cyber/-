@@ -28,9 +28,15 @@ import {
   deleteConversation,
   generateId,
   renameConversation,
+  sanitizeConversationsForStorage,
   stripMarkdownForSpeech,
   takeNextStreamSlice,
 } from './utils/chatLogic';
+import {
+  uploadAudioForAnalysis,
+  validateAudioAnalysisFile,
+  type AudioUploadPreparedResult,
+} from './utils/audioAnalysis';
 import { clearLegacyAuthStorage } from './utils/authCleanup';
 import { getStrings } from './utils/i18n';
 import {
@@ -239,6 +245,17 @@ export default function App() {
   const scrollRafRef = useRef<number | null>(null);
   const prevMsgCountRef = useRef(0);
   const baseDictationRef = useRef('');
+  const audioUploadsRef = useRef<
+    Map<
+      string,
+      {
+        file: File;
+        abortController: AbortController;
+        promise: Promise<AudioUploadPreparedResult | null>;
+      }
+    >
+  >(new Map());
+  const audioInlineCacheRef = useRef<Map<string, { data: string; mimeType: string }>>(new Map());
   const handleSubmitRef = useRef<
     (overridePrompt?: string, options?: { autoSpeakReply?: boolean }) => Promise<void>
   >(async () => {});
@@ -431,12 +448,14 @@ export default function App() {
     if (isBusy) return;
     if (!settings.saveChatHistory) return;
     try {
-      const compactConvs = conversations.map((conv) => ({
-        ...conv,
-        messages: conv.messages
-          .filter((m) => !m.isStreaming)
-          .map((m) => ({ ...m, isStreaming: false })),
-      }));
+      const compactConvs = sanitizeConversationsForStorage(
+        conversations.map((conv) => ({
+          ...conv,
+          messages: conv.messages
+            .filter((m) => !m.isStreaming)
+            .map((m) => ({ ...m, isStreaming: false })),
+        }))
+      );
       localStorage.setItem(CONVERSATIONS_STORAGE_KEY, JSON.stringify(compactConvs));
     } catch {
       // Ignore storage quota errors on very large image payloads
@@ -1195,12 +1214,217 @@ export default function App() {
     [showNotice, strings.fileTooLarge, strings.unsupportedFile]
   );
 
+  const startAudioAttachmentUpload = useCallback(
+    (attId: string, file: File): Promise<AudioUploadPreparedResult | null> => {
+      const prevEntry = audioUploadsRef.current.get(attId);
+      if (prevEntry) {
+        prevEntry.abortController.abort();
+      }
+      const abortController = new AbortController();
+
+      const promise = (async (): Promise<AudioUploadPreparedResult | null> => {
+        try {
+          const result = await uploadAudioForAnalysis({
+            file,
+            language: settings.language,
+            signal: abortController.signal,
+            onProgress: (pct) => {
+              setAttachments((prev) =>
+                prev.map((a) =>
+                  a.id === attId
+                    ? {
+                        ...a,
+                        uploadProgress: pct,
+                        uploadStatus: pct >= 100 ? 'ready' : a.uploadStatus,
+                      }
+                    : a
+                )
+              );
+            },
+            onStatusText: (statusText) => {
+              const isCompressing =
+                statusText.includes('ضغط') || statusText.toLowerCase().includes('compress');
+              setAttachments((prev) =>
+                prev.map((a) =>
+                  a.id === attId
+                    ? {
+                        ...a,
+                        uploadStatus: isCompressing ? 'compressing' : 'uploading',
+                        uploadStatusText: statusText,
+                      }
+                    : a
+                )
+              );
+            },
+          });
+
+          if (result.fallbackBase64) {
+            audioInlineCacheRef.current.set(attId, {
+              data: result.fallbackBase64,
+              mimeType: result.mimeType,
+            });
+          }
+
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.id === attId
+                ? {
+                    ...a,
+                    mimeType: result.mimeType,
+                    compressedSizeBytes: result.compressed ? result.size : undefined,
+                    data: result.fallbackBase64 || '',
+                    fileUri: result.fileUri,
+                    fileExpiresAt: result.fileUri ? Date.now() + 47 * 60 * 60 * 1000 : undefined,
+                    uploadStatus: 'ready',
+                    uploadProgress: 100,
+                    uploadStatusText: result.trimmedPartial
+                      ? strings.audioPartialBadge
+                      : strings.audioReady,
+                    uploadError: undefined,
+                    compressed: result.compressed,
+                    trimmedPartial: result.trimmedPartial,
+                    analyzedDurationSec: result.analyzedDurationSec,
+                    totalDurationSec: result.totalDurationSec,
+                  }
+                : a
+            )
+          );
+          return result;
+        } catch (err) {
+          if ((err as Error)?.name === 'AbortError') {
+            return null;
+          }
+          const errMsg =
+            err instanceof Error && err.message
+              ? err.message
+              : settings.language === 'ar'
+                ? 'تعذّر رفع الملف الصوتي. اضغط إعادة المحاولة.'
+                : 'Audio upload failed. Please retry.';
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.id === attId
+                ? {
+                    ...a,
+                    uploadStatus: 'error',
+                    uploadError: errMsg,
+                    uploadStatusText: undefined,
+                  }
+                : a
+            )
+          );
+          return null;
+        }
+      })();
+
+      audioUploadsRef.current.set(attId, { file, abortController, promise });
+      return promise;
+    },
+    [settings.language, strings.audioPartialBadge, strings.audioReady]
+  );
+
+  const handleAddAudioFiles = useCallback(
+    (files: FileList) => {
+      const selected = Array.from(files)[0];
+      if (!selected) return;
+
+      const validation = validateAudioAnalysisFile(selected, settings.language);
+      if (!validation.valid) {
+        showNotice(validation.error || strings.unsupportedFile);
+        return;
+      }
+
+      setNotice(null);
+      const attId = generateId();
+      const objectUrl =
+        typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+          ? URL.createObjectURL(selected)
+          : undefined;
+
+      const audioAtt: Attachment = {
+        id: attId,
+        name: selected.name,
+        mimeType: validation.mimeType,
+        size: selected.size,
+        data: '',
+        kind: 'audio',
+        audioObjectUrl: objectUrl,
+        uploadStatus: 'uploading',
+        uploadProgress: 5,
+        uploadStatusText: strings.audioPreparing,
+      };
+
+      setAttachments((prev) => {
+        // Keep a single active audio file at a time (replace any previous pending audio attachment)
+        for (const existing of prev) {
+          if (existing.kind === 'audio') {
+            audioUploadsRef.current.get(existing.id)?.abortController.abort();
+            audioUploadsRef.current.delete(existing.id);
+            if (existing.audioObjectUrl && typeof URL.revokeObjectURL === 'function') {
+              URL.revokeObjectURL(existing.audioObjectUrl);
+            }
+          }
+        }
+        return [...prev.filter((a) => a.kind !== 'audio'), audioAtt];
+      });
+
+      void startAudioAttachmentUpload(attId, selected);
+    },
+    [settings.language, showNotice, startAudioAttachmentUpload, strings.audioPreparing, strings.unsupportedFile]
+  );
+
+  const handleRetryAudioAttachment = useCallback(
+    (attId: string) => {
+      const entry = audioUploadsRef.current.get(attId);
+      if (!entry) return;
+      setAttachments((prev) =>
+        prev.map((a) =>
+          a.id === attId
+            ? {
+                ...a,
+                uploadStatus: 'uploading',
+                uploadProgress: 5,
+                uploadError: undefined,
+                uploadStatusText: strings.audioPreparing,
+              }
+            : a
+        )
+      );
+      void startAudioAttachmentUpload(attId, entry.file);
+    },
+    [startAudioAttachmentUpload, strings.audioPreparing]
+  );
+
+  const handleRemoveAttachment = useCallback((attId: string) => {
+    const entry = audioUploadsRef.current.get(attId);
+    if (entry) {
+      entry.abortController.abort();
+      audioUploadsRef.current.delete(attId);
+    }
+    setAttachments((prev) => {
+      for (const a of prev) {
+        if (a.id === attId && a.audioObjectUrl && typeof URL.revokeObjectURL === 'function') {
+          URL.revokeObjectURL(a.audioObjectUrl);
+        }
+      }
+      return prev.filter((a) => a.id !== attId);
+    });
+  }, []);
+
   const handleNewChat = useCallback(() => {
     abortControllerRef.current?.abort();
     stopSpeech();
     setIsBusy(false);
     setActiveId(null);
-    setAttachments([]);
+    setAttachments((prev) => {
+      for (const a of prev) {
+        audioUploadsRef.current.get(a.id)?.abortController.abort();
+        audioUploadsRef.current.delete(a.id);
+        if (a.audioObjectUrl && typeof URL.revokeObjectURL === 'function') {
+          URL.revokeObjectURL(a.audioObjectUrl);
+        }
+      }
+      return [];
+    });
     setEditingImage(null);
     setInput('');
     setNotice(null);
@@ -1295,13 +1519,19 @@ export default function App() {
               role: m.role,
               type: m.type,
               content: m.content,
-              attachments: m.attachments?.map((att) => ({
-                name: att.name,
-                mimeType: att.mimeType,
-                data: att.data,
-                kind: att.kind,
-                textContent: att.textContent,
-              })),
+              attachments: m.attachments?.map((att) => {
+                const cachedInline =
+                  att.kind === 'audio' ? audioInlineCacheRef.current.get(att.id) : undefined;
+                return {
+                  name: att.name,
+                  mimeType: cachedInline?.mimeType || att.mimeType,
+                  data: att.data || cachedInline?.data || '',
+                  kind: att.kind,
+                  textContent: att.textContent,
+                  fileUri: att.fileUri,
+                  fileExpiresAt: att.fileExpiresAt,
+                };
+              }),
             })),
           }),
         });
@@ -1430,6 +1660,162 @@ export default function App() {
       settings.memoryEnabled,
       settings.notificationsEnabled,
       strings.brandName,
+      strings.busyRetryMessage,
+    ]
+  );
+
+  const runAudioAnalysisTurn = useCallback(
+    async ({
+      convId,
+      userMsgId,
+      assistantMsgId,
+      audioAttachment,
+      userPrompt,
+      historyBeforeTurn,
+    }: {
+      convId: string;
+      userMsgId: string;
+      assistantMsgId: string;
+      audioAttachment: Attachment;
+      userPrompt: string;
+      historyBeforeTurn: ChatMessage[];
+    }): Promise<string | null> => {
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      setIsBusy(true);
+
+      try {
+        const inlineCache = audioInlineCacheRef.current.get(audioAttachment.id);
+        const res = await fetch(getFullServerUrl('/api/audio/analyze'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...getDeviceHeaders() },
+          signal: controller.signal,
+          body: JSON.stringify({
+            action: 'analyze',
+            fileUri: audioAttachment.fileUri,
+            audioBase64: !audioAttachment.fileUri
+              ? audioAttachment.data || inlineCache?.data || undefined
+              : undefined,
+            mimeType: inlineCache?.mimeType || audioAttachment.mimeType,
+            fileName: audioAttachment.name,
+            prompt: userPrompt,
+            trimmedPartial: Boolean(audioAttachment.trimmedPartial),
+            analyzedDurationSec: audioAttachment.analyzedDurationSec,
+            totalDurationSec: audioAttachment.totalDurationSec,
+            language: settings.language,
+            personality: settings.assistantPersonality,
+            customInstruction: settings.customInstruction,
+            memoryContext: settings.memoryEnabled
+              ? buildMemoryPromptBlock(memory, settings.language)
+              : '',
+            history: historyBeforeTurn.slice(-12).map((m) => ({
+              role: m.role,
+              type: m.type,
+              content: m.content,
+              attachments: m.attachments?.map((att) => {
+                const cached =
+                  att.kind === 'audio' ? audioInlineCacheRef.current.get(att.id) : undefined;
+                return {
+                  name: att.name,
+                  mimeType: cached?.mimeType || att.mimeType,
+                  data: att.data || cached?.data || '',
+                  kind: att.kind,
+                  textContent: att.textContent,
+                  fileUri: att.fileUri,
+                  fileExpiresAt: att.fileExpiresAt,
+                };
+              }),
+            })),
+          }),
+        });
+
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          text?: string;
+          fileUri?: string;
+          fileExpiresAt?: number;
+          mimeType?: string;
+          error?: string;
+        };
+
+        if (!res.ok || !data?.text) {
+          const errMsg =
+            typeof data?.error === 'string' && data.error.trim()
+              ? data.error
+              : strings.busyRetryMessage;
+          throw new Error(errMsg);
+        }
+
+        const analysisText = data.text.trim();
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id !== convId
+              ? c
+              : {
+                  ...c,
+                  updatedAt: Date.now(),
+                  messages: c.messages.map((m) => {
+                    if (m.id === assistantMsgId) {
+                      return { ...m, content: analysisText, isStreaming: false };
+                    }
+                    if (m.id === userMsgId && data.fileUri && m.attachments) {
+                      return {
+                        ...m,
+                        attachments: m.attachments.map((att) =>
+                          att.id === audioAttachment.id
+                            ? {
+                                ...att,
+                                fileUri: data.fileUri,
+                                fileExpiresAt: data.fileExpiresAt,
+                                mimeType: data.mimeType || att.mimeType,
+                                data: '',
+                              }
+                            : att
+                        ),
+                      };
+                    }
+                    return m;
+                  }),
+                }
+          )
+        );
+        playUiChime();
+        return analysisText;
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') {
+          return null;
+        }
+        const errMsg =
+          err instanceof Error && err.message ? err.message : strings.busyRetryMessage;
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id !== convId
+              ? c
+              : {
+                  ...c,
+                  messages: c.messages.map((m) =>
+                    m.id === assistantMsgId
+                      ? { ...m, isStreaming: false, error: true, errorDetail: errMsg, content: errMsg }
+                      : m
+                  ),
+                }
+          )
+        );
+        return null;
+      } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+        setIsBusy(false);
+      }
+    },
+    [
+      memory,
+      playUiChime,
+      settings.assistantPersonality,
+      settings.customInstruction,
+      settings.language,
+      settings.memoryEnabled,
       strings.busyRetryMessage,
     ]
   );
@@ -1699,17 +2085,77 @@ export default function App() {
       stopSpeech();
       setNotice(null);
 
+      // If submitting with a pending audio attachment, wait for in-flight resumable/compression prep cleanly
+      let currentAttachments = attachments;
+      const pendingAudio = currentAttachments.find((a) => a.kind === 'audio');
+      if (mode === 'chat' && pendingAudio) {
+        if (pendingAudio.uploadStatus === 'error') {
+          showNotice(
+            pendingAudio.uploadError ||
+              (settings.language === 'ar'
+                ? 'فشل رفع الملف الصوتي. اضغط إعادة المحاولة.'
+                : 'Audio upload failed. Please retry.')
+          );
+          return;
+        }
+        if (pendingAudio.uploadStatus === 'uploading' || pendingAudio.uploadStatus === 'compressing') {
+          const inFlight = audioUploadsRef.current.get(pendingAudio.id);
+          if (inFlight) {
+            setIsBusy(true);
+            const prepared = await inFlight.promise;
+            setIsBusy(false);
+            if (!prepared) {
+              return;
+            }
+            currentAttachments = currentAttachments.map((a) =>
+              a.id === pendingAudio.id
+                ? {
+                    ...a,
+                    mimeType: prepared.mimeType,
+                    compressedSizeBytes: prepared.compressed ? prepared.size : undefined,
+                    data: prepared.fallbackBase64 || '',
+                    fileUri: prepared.fileUri,
+                    fileExpiresAt: prepared.fileUri ? Date.now() + 47 * 60 * 60 * 1000 : undefined,
+                    uploadStatus: 'ready',
+                    uploadProgress: 100,
+                    compressed: prepared.compressed,
+                    trimmedPartial: prepared.trimmedPartial,
+                    analyzedDurationSec: prepared.analyzedDurationSec,
+                    totalDurationSec: prepared.totalDurationSec,
+                  }
+                : a
+            );
+          }
+        }
+      }
+
       const convId = ensureConversation();
       if (text && settings.memoryEnabled) {
         setMemory((prev) => updateMemoryFromUserTurn(prev, text));
       }
+
+      const sanitizedMessageAttachments: Attachment[] | undefined =
+        mode === 'chat' && currentAttachments.length > 0
+          ? currentAttachments.map((att) => {
+              if (att.audioObjectUrl && typeof URL.revokeObjectURL === 'function') {
+                URL.revokeObjectURL(att.audioObjectUrl);
+              }
+              return {
+                ...att,
+                audioObjectUrl: undefined,
+                // Keep compressed base64 only in RAM cache, never bloat React state / localStorage when fileUri exists
+                data: att.kind === 'audio' && att.fileUri ? '' : att.data,
+              };
+            })
+          : undefined;
+
       const userMsg: ChatMessage = {
         id: generateId(),
         role: 'user',
         type: 'text',
         content: text,
         createdAt: Date.now(),
-        attachments: mode === 'chat' && attachments.length > 0 ? [...attachments] : undefined,
+        attachments: sanitizedMessageAttachments,
       };
 
       const existingMessages = conversations.find((c) => c.id === convId)?.messages ?? [];
@@ -1718,17 +2164,51 @@ export default function App() {
       const imageIntent = detectChatImageIntent({
         text,
         mode,
-        attachments,
+        attachments: currentAttachments,
         editingImage,
         historyMessages: existingMessages,
       });
-      const currentAttachedImage = attachments.find(
+      const currentAttachedImage = currentAttachments.find(
         (a) => a.kind === 'image' && (a.previewUrl || a.data)
       );
 
       setConversations((prev) => addMessageToConversation(prev, convId, userMsg, true));
       if (overridePrompt === undefined) setInput('');
       setAttachments([]);
+
+      const audioAttForTurn = sanitizedMessageAttachments?.find((a) => a.kind === 'audio');
+      if (mode === 'chat' && audioAttForTurn) {
+        const assistantMsgId = generateId();
+        const assistantPlaceholder: ChatMessage = {
+          id: assistantMsgId,
+          role: 'assistant',
+          type: 'text',
+          content: '',
+          createdAt: Date.now(),
+          isStreaming: true,
+        };
+        setConversations((prev) =>
+          addMessageToConversation(prev, convId, assistantPlaceholder, false)
+        );
+        const analysisText = await runAudioAnalysisTurn({
+          convId,
+          userMsgId: userMsg.id,
+          assistantMsgId,
+          audioAttachment: audioAttForTurn,
+          userPrompt: text,
+          historyBeforeTurn: existingMessages,
+        });
+        if (analysisText && (options?.autoSpeakReply || settings.autoSpeak)) {
+          void speakMessage({
+            id: assistantMsgId,
+            role: 'assistant',
+            type: 'text',
+            content: analysisText,
+            createdAt: Date.now(),
+          });
+        }
+        return;
+      }
 
       if (imageIntent.action === 'edit') {
         const source =
@@ -1746,7 +2226,7 @@ export default function App() {
         return;
       }
 
-      if (mode === 'chat' && attachments.length === 0 && !editingImage) {
+      if (mode === 'chat' && currentAttachments.length === 0 && !editingImage) {
         const videoCmd = parseVideoCommand(text);
         if (videoCmd.type === 'search') {
           await runVideoSearch(convId, videoCmd.query);
@@ -1800,10 +2280,13 @@ export default function App() {
       mode,
       recordInteraction,
       runAlexaCommandInChat,
+      runAudioAnalysisTurn,
       runChatStream,
       runImageGeneration,
       settings.autoSpeak,
+      settings.language,
       settings.memoryEnabled,
+      showNotice,
       speakMessage,
       stopSpeech,
     ]
@@ -2402,8 +2885,21 @@ export default function App() {
           : c
       )
     );
+    const lastUserMsg = msgs[msgs.length - 1];
+    const lastAudioAtt = lastUserMsg?.attachments?.find((a) => a.kind === 'audio');
+    if (lastAudioAtt) {
+      await runAudioAnalysisTurn({
+        convId: activeConversation.id,
+        userMsgId: lastUserMsg.id,
+        assistantMsgId,
+        audioAttachment: lastAudioAtt,
+        userPrompt: lastUserMsg.content || '',
+        historyBeforeTurn: msgs.slice(0, -1),
+      });
+      return;
+    }
     await runChatStream(activeConversation.id, msgs, assistantMsgId);
-  }, [activeConversation, isBusy, runChatStream, stopSpeech]);
+  }, [activeConversation, isBusy, runAudioAnalysisTurn, runChatStream, stopSpeech]);
 
   const handleEditImage = useCallback((message: ChatMessage) => {
     setMode('image');
@@ -3077,9 +3573,9 @@ export default function App() {
                 onAspectRatioChange={setAspectRatio}
                 attachments={attachments}
                 onAddFiles={handleAddFiles}
-                onRemoveAttachment={(id) =>
-                  setAttachments((prev) => prev.filter((a) => a.id !== id))
-                }
+                onAddAudioFiles={handleAddAudioFiles}
+                onRetryAudioAttachment={handleRetryAudioAttachment}
+                onRemoveAttachment={handleRemoveAttachment}
                 onUploadImageToEdit={handleUploadImageToEdit}
                 isRecording={isRecording}
                 onToggleRecording={toggleRecording}
@@ -3196,9 +3692,9 @@ export default function App() {
                 onAspectRatioChange={setAspectRatio}
                 attachments={attachments}
                 onAddFiles={handleAddFiles}
-                onRemoveAttachment={(id) =>
-                  setAttachments((prev) => prev.filter((a) => a.id !== id))
-                }
+                onAddAudioFiles={handleAddAudioFiles}
+                onRetryAudioAttachment={handleRetryAudioAttachment}
+                onRemoveAttachment={handleRemoveAttachment}
                 onUploadImageToEdit={handleUploadImageToEdit}
                 isRecording={isRecording}
                 onToggleRecording={toggleRecording}

@@ -55,6 +55,7 @@ import {
   extractDeviceIdFromHeaders,
   normalizeDeviceId,
 } from './server/supabaseAdmin.ts';
+import { handleAudioAnalyzeRequest } from './server/audioAnalysisService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -666,8 +667,8 @@ app.all('/api/voice/turn', async (req: Request, res: Response) => {
 
     const voiceSystemInstruction =
       lang === 'ar'
-        ? `${CORE_IDENTITY_INSTRUCTION}${safeMemory}${safePersonality}${safeCustom}\n\nملاحظة للمحادثة الصوتية المباشرة: رد بإيجاز طبيعي وواضح باللهجة المصرية العامية كأنك تتحدث وجهاً لوجه مع المستخدم، وبدون رموز أو تنسيق Markdown أو قوائم طويلة.`
-        : `${CORE_IDENTITY_INSTRUCTION}${safeMemory}${safePersonality}${safeCustom}\n\nLive voice note: Reply naturally, warmly, and concisely for spoken conversation without Markdown symbols.`;
+        ? `${CORE_IDENTITY_INSTRUCTION}${safeMemory}${safePersonality}${safeCustom}\n\nملاحظة للمحادثة الصوتية المباشرة: رد بإيجاز طبيعي وواضح باللهجة المصرية العامية كأنك تتحدث وجهاً لوجه مع المستخدم، وبدون رموز أو تنسيق Markdown أو قوائم طويلة. بالنسبة للأغاني والمهرجانات: ممنوع تسأل المستخدم عن اسم الأغنية أو الفنان — لو طلب مثلًا "هات مهرجان" أو "شغل أي حاجة" أو "أغنية حزينة" تعامل على أنه سيتم تشغيل أول نتيجة بحث مباشرة.`
+        : `${CORE_IDENTITY_INSTRUCTION}${safeMemory}${safePersonality}${safeCustom}\n\nLive voice note: Reply naturally, warmly, and concisely for spoken conversation without Markdown symbols. For music requests, never ask the user for a specific song title or artist — broad requests like "play something", "mahragan", or "sad song" play the first search result immediately.`;
 
     const { text: assistantText } = await generateTextWithRetryAndFallback({
       ai,
@@ -864,6 +865,11 @@ app.post('/api/video/search', async (req: Request, res: Response) => {
   }
 });
 
+// Audio & Music Analysis endpoint (Gemini Files resumable upload session + fallback analysis)
+app.post('/api/audio/analyze', async (req: Request, res: Response) => {
+  await handleAudioAnalyzeRequest(req, res);
+});
+
 // Attach HTTP server + Gemini Live API WebSocket bridge (/api/live)
 async function startServer() {
   const server = http.createServer(app);
@@ -978,8 +984,8 @@ async function startServer() {
         : '';
 
       return langParam === 'ar'
-        ? `${CORE_IDENTITY_INSTRUCTION}${safeLiveMemory}${safeLiveContext}${safePersonality}${safeCustom}\n\nملاحظة مهمة للمحادثة الصوتية المباشرة: اتكلم بنبرة شاب مصري دافئة، طبيعية، وودودة باللهجة المصرية العامية وبسرعة متوسطة مريحة، بعيداً عن الإحساس الآلي، وبدون رموز أو تنسيق Markdown. للتحكم في الموسيقى والأغاني (تشغيل، قائمة أغاني، إيقاف مؤقت، استكمال، إغلاق، التالي، السابق، الصوت، معرفة الأغنية الحالية)، استدعِ الأداة المناسبة ولا تدّعِ أن الأغنية تعمل إلا بعد نجاح الأداة.`
-        : `${CORE_IDENTITY_INSTRUCTION}${safeLiveMemory}${safeLiveContext}${safePersonality}${safeCustom}\n\nVoice mode note: Speak softly, calmly, warmly, and naturally at a comfortable medium pace without Markdown formatting. For music playback and controls, call the structured music tools and only confirm actions based on tool results.`;
+        ? `${CORE_IDENTITY_INSTRUCTION}${safeLiveMemory}${safeLiveContext}${safePersonality}${safeCustom}\n\nملاحظة مهمة للمحادثة الصوتية المباشرة: اتكلم بنبرة شاب مصري دافئة، طبيعية، وودودة باللهجة المصرية العامية وبسرعة متوسطة مريحة، بعيداً عن الإحساس الآلي، وبدون رموز أو تنسيق Markdown. للتحكم في الموسيقى والأغاني (تشغيل، قائمة أغاني، إيقاف مؤقت، استكمال، إغلاق، التالي، السابق، الصوت، معرفة الأغنية الحالية): ممنوع تماماً تسأل المستخدم عن اسم الأغنية أو الفنان — لو قال مثلاً "هات مهرجان" أو "شغل أي حاجة" أو "أغنية حزينة" أو "عايز مهرجان" أو "سمعني حاجة" أو "شغلنا أي أغنية"، استدعِ play_music فوراً بالكلام نفسه لتشغيل أول نتيجة، ولا تدّعِ أن الأغنية تعمل إلا بعد نجاح الأداة.`
+        : `${CORE_IDENTITY_INSTRUCTION}${safeLiveMemory}${safeLiveContext}${safePersonality}${safeCustom}\n\nVoice mode note: Speak softly, calmly, warmly, and naturally at a comfortable medium pace without Markdown formatting. For music playback and controls, NEVER ask the user for a specific song title or artist — even for broad requests like "play something", "mahragan", or "sad song", call play_music immediately with that query to play the first result, and only confirm actions based on tool results.`;
     };
 
     const connectLiveSession = async (voiceName: string, instruction: string) => {
@@ -989,6 +995,10 @@ async function startServer() {
           responseModalities: [Modality.AUDIO],
           inputAudioTranscription: {},
           outputAudioTranscription: {},
+          sessionResumption: {},
+          contextWindowCompression: {
+            slidingWindow: {},
+          },
           speechConfig: {
             voiceConfig: { prebuiltVoiceConfig: { voiceName } },
           },
@@ -1006,6 +1016,15 @@ async function startServer() {
             });
           },
           onmessage: (message: LiveServerMessage) => {
+            if (message.goAway) {
+              sendJson({ type: 'go_away', goAway: message.goAway });
+            }
+            if (message.sessionResumptionUpdate) {
+              sendJson({
+                type: 'session_resumption_update',
+                sessionResumptionUpdate: message.sessionResumptionUpdate,
+              });
+            }
             const content = message.serverContent;
             if (content?.inputTranscription?.text) {
               sendJson({ type: 'input_transcript', text: content.inputTranscription.text });

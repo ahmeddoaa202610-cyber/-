@@ -20,10 +20,46 @@ test('parseMusicCommand detects Arabic song and mahragan play requests in Egypti
     query: 'عمرو دياب',
   });
 
-  // Egyptian generic / titleless / artist / vocative forms
+  // Broad / mood / Egyptian colloquial requests (never ask for song name, search directly)
+  assert.deepEqual(parseMusicCommand('هات مهرجان'), {
+    type: 'play',
+    query: 'مهرجان',
+  });
   assert.deepEqual(parseMusicCommand('هات لي مهرجان'), {
     type: 'play',
-    query: 'أحدث مهرجانات',
+    query: 'مهرجان',
+  });
+  assert.deepEqual(parseMusicCommand('شغل أي حاجة'), {
+    type: 'play',
+    query: 'أي حاجة',
+  });
+  assert.deepEqual(parseMusicCommand('شغلنا أي حاجة'), {
+    type: 'play',
+    query: 'أي حاجة',
+  });
+  assert.deepEqual(parseMusicCommand('أغنية حزينة'), {
+    type: 'play',
+    query: 'أغنية حزينة',
+  });
+  assert.deepEqual(parseMusicCommand('عايز أغنية حزينة'), {
+    type: 'play',
+    query: 'أغنية حزينة',
+  });
+  assert.deepEqual(parseMusicCommand('سمعني عصام صاصا'), {
+    type: 'play',
+    query: 'عصام صاصا',
+  });
+  assert.deepEqual(parseMusicCommand('شغلنا عمرو دياب'), {
+    type: 'play',
+    query: 'عمرو دياب',
+  });
+  assert.deepEqual(parseMusicCommand('عايز أسمع أي حاجة'), {
+    type: 'play',
+    query: 'أي حاجة',
+  });
+  assert.deepEqual(parseMusicCommand('هات لي حاجة تتسمع'), {
+    type: 'play',
+    query: 'حاجة تتسمع',
   });
   assert.deepEqual(parseMusicCommand('عايز مهرجان لعصام صاصا'), {
     type: 'play',
@@ -35,7 +71,7 @@ test('parseMusicCommand detects Arabic song and mahragan play requests in Egypti
   });
   assert.deepEqual(parseMusicCommand('ممكن تشغل لي أغنية'), {
     type: 'play',
-    query: 'أحدث أغاني',
+    query: 'أغنية',
   });
   assert.deepEqual(parseMusicCommand('يا أحمد شغل عمرو دياب'), {
     type: 'play',
@@ -47,7 +83,7 @@ test('parseMusicCommand detects Arabic song and mahragan play requests in Egypti
   });
   assert.deepEqual(parseMusicCommand('هات مهرجانات'), {
     type: 'play',
-    query: 'أحدث مهرجانات',
+    query: 'مهرجانات',
   });
 });
 
@@ -59,6 +95,10 @@ test('parseMusicCommand detects English play commands', () => {
   assert.deepEqual(parseMusicCommand('play Tamally Maak'), {
     type: 'play',
     query: 'Tamally Maak',
+  });
+  assert.deepEqual(parseMusicCommand('play something sad'), {
+    type: 'play',
+    query: 'something sad',
   });
 });
 
@@ -79,6 +119,7 @@ test('parseMusicCommand ignores non-music commands, informational lyrics queries
   assert.deepEqual(parseMusicCommand('هات لي كلمات مهرجان إخواتي'), { type: 'none' });
   assert.deepEqual(parseMusicCommand('مين غنى أغنية تملي معاك؟'), { type: 'none' });
   assert.deepEqual(parseMusicCommand('مهرجان إخواتي حقق نجاح كبير'), { type: 'none' });
+  assert.deepEqual(parseMusicCommand('أغنية حزينة نزلت امبارح'), { type: 'none' });
   assert.deepEqual(parseMusicCommand('عايز خطة مذاكرة'), { type: 'none' });
   assert.deepEqual(parseMusicCommand('اعمل صورة مدينة مستقبلية'), { type: 'none' });
   assert.deepEqual(parseMusicCommand('شغّل فيديو أهداف صلاح'), { type: 'none' });

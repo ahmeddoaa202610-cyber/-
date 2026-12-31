@@ -6,6 +6,7 @@ import {
   buildGeminiLiveSetupPayload,
   buildGeminiLiveTextTurnPayload,
   decodeWsMessageData,
+  parseGoAwayTimeLeftMs,
 } from './geminiLiveProtocol';
 
 test('decodeWsMessageData decodes string, Blob, and ArrayBuffer JSON payloads cleanly', async () => {
@@ -26,7 +27,7 @@ test('decodeWsMessageData decodes string, Blob, and ArrayBuffer JSON payloads cl
   assert.equal(badJson.data, null);
 });
 
-test('buildGeminiLiveSetupPayload formats valid BidiGenerateContent setup payload', () => {
+test('buildGeminiLiveSetupPayload formats valid BidiGenerateContent setup payload with sessionResumption and contextWindowCompression', () => {
   const payload = buildGeminiLiveSetupPayload({
     voiceName: 'Zephyr',
     systemInstructionText: 'أنت أحمد أبو النيل',
@@ -38,7 +39,19 @@ test('buildGeminiLiveSetupPayload formats valid BidiGenerateContent setup payloa
   assert.equal(payload.setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Zephyr');
   assert.deepEqual(payload.setup.inputAudioTranscription, {});
   assert.deepEqual(payload.setup.outputAudioTranscription, {});
+  assert.deepEqual(payload.setup.sessionResumption, {});
+  assert.deepEqual(payload.setup.contextWindowCompression, { slidingWindow: {} });
   assert.equal(payload.setup.systemInstruction.parts[0].text, 'أنت أحمد أبو النيل');
+
+  const resumedPayload = buildGeminiLiveSetupPayload({
+    voiceName: 'Zephyr',
+    systemInstructionText: 'أنت أحمد أبو النيل',
+    sessionResumptionHandle: 'resume-handle-xyz',
+  }) as { setup: Record<string, any> };
+  assert.deepEqual(resumedPayload.setup.sessionResumption, { handle: 'resume-handle-xyz' });
+  assert.equal(parseGoAwayTimeLeftMs('25s'), 25000);
+  assert.equal(parseGoAwayTimeLeftMs('500ms'), 500);
+  assert.equal(parseGoAwayTimeLeftMs('2m'), 120000);
 });
 
 test('buildGeminiLiveAudioPayload, End, and TextTurn build exact BidiGenerateContent schemas', () => {

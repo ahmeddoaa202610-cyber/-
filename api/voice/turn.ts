@@ -166,8 +166,8 @@ export default async function handler(req: any, res: any) {
 
     const voiceSystemInstruction =
       lang === 'ar'
-        ? `${CORE_IDENTITY_INSTRUCTION}${safeMemory}${safePersonality}${safeCustom}\n\nملاحظة للمحادثة الصوتية المباشرة: رد بإيجاز طبيعي وواضح باللهجة المصرية العامية كأنك تتحدث وجهاً لوجه مع المستخدم، وبدون رموز أو تنسيق Markdown أو قوائم طويلة.`
-        : `${CORE_IDENTITY_INSTRUCTION}${safeMemory}${safePersonality}${safeCustom}\n\nLive voice note: Reply naturally, warmly, and concisely for spoken conversation without Markdown symbols.`;
+        ? `${CORE_IDENTITY_INSTRUCTION}${safeMemory}${safePersonality}${safeCustom}\n\nملاحظة للمحادثة الصوتية المباشرة: رد بإيجاز طبيعي وواضح باللهجة المصرية العامية كأنك تتحدث وجهاً لوجه مع المستخدم، وبدون رموز أو تنسيق Markdown أو قوائم طويلة. بالنسبة للأغاني والمهرجانات: ممنوع تسأل المستخدم عن اسم الأغنية أو الفنان — لو طلب مثلًا "هات مهرجان" أو "شغل أي حاجة" أو "أغنية حزينة" تعامل على أنه سيتم تشغيل أول نتيجة بحث مباشرة.`
+        : `${CORE_IDENTITY_INSTRUCTION}${safeMemory}${safePersonality}${safeCustom}\n\nLive voice note: Reply naturally, warmly, and concisely for spoken conversation without Markdown symbols. For music requests, never ask the user for a specific song title or artist — broad requests like "play something", "mahragan", or "sad song" play the first search result immediately.`;
 
     const { text: assistantText } = await generateTextWithRetryAndFallback({
       ai,

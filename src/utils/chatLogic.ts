@@ -193,7 +193,8 @@ export function sanitizeConversationsForStorage(conversations: Conversation[]): 
       isStreaming: false,
       attachments: msg.attachments?.map((att) => ({
         ...att,
-        // Drop large raw base64 payloads for documents/images after save if needed while keeping preview metadata
+        audioObjectUrl: undefined,
+        // Drop large raw base64 payloads for documents/images/audio after save while keeping lightweight metadata & fileUri
         data: att.data && att.data.length > 120_000 ? '' : att.data,
       })),
     })),

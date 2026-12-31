@@ -20,10 +20,22 @@ export interface Attachment {
   name: string;
   mimeType: string;
   size: number;
-  data: string; // raw base64 without data URL prefix (for images/docs)
+  data: string; // raw base64 without data URL prefix (for images/docs/fallback audio)
   previewUrl?: string; // data URL for thumbnail display
-  kind: 'image' | 'document' | 'text';
+  kind: 'image' | 'document' | 'text' | 'audio';
   textContent?: string;
+  audioObjectUrl?: string; // ephemeral browser blob URL for mini <audio> preview
+  fileUri?: string; // Gemini Files API URI for resumable upload and follow-up turns
+  fileExpiresAt?: number;
+  uploadStatus?: 'uploading' | 'compressing' | 'ready' | 'error';
+  uploadProgress?: number;
+  uploadStatusText?: string;
+  uploadError?: string;
+  compressed?: boolean;
+  compressedSizeBytes?: number;
+  trimmedPartial?: boolean;
+  analyzedDurationSec?: number;
+  totalDurationSec?: number;
 }
 
 export interface VideoResultItem {

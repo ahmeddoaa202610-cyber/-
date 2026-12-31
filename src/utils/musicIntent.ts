@@ -34,7 +34,7 @@ const PAUSE_EXPLICIT_RE =
   /^(?:وقف\s+(?:الاغنية|الاغنيه|المهرجان|الموسيقي|المزيكا)|اقفل\s+(?:الاغنية|الاغنيه|المهرجان|المزيكا)|stop\s+(?:music|song|track)|pause\s+(?:music|song|track))$/;
 
 const NON_MUSIC_PLAY_AR_RE =
-  /^(?:دماغك|عقلك|فكر\s+بعمق|المايك|الميكروفون|الصوت|الكاميرا|الإشعارات|الاشعارات|الوضع|الكود|السيرفر|البرنامج|التطبيق|الجهاز|النور|اللمبة|الموتور|التكييف|الغسالة|التلفزيون|(?:ال)?فيديو(?:هات)?|مقطع\s+فيديو|كليب\s+فيديو|كلمات|شرح|ترجمة|معني|تفسير|تحليل)(?=$|\s)/;
+  /^(?:دماغك|عقلك|فكر\s+بعمق|المايك|الميكروفون|الصوت|الكاميرا|الإشعارات|الاشعارات|الوضع|الكود|السيرفر|البرنامج|التطبيق|الجهاز|النور|اللمبة|الموتور|التكييف|الغسالة|التلفزيون|(?:ال)?فيديو(?:هات)?|مقطع\s+فيديو|كليب\s+فيديو|كلمات|شرح|ترجمة|معني|تفسير|تحليل|اغنية\s+كلمات)(?=$|\s)/;
 
 const NON_MUSIC_PLAY_EN_RE =
   /^(?:a\s+game|games|chess|football|soccer|basketball|cards|poker|tennis|role|pretend|dumb|hard|around|it\s+cool|with\s+me|videos?|clips?|lyrics|explanation)\b/i;
@@ -42,21 +42,27 @@ const NON_MUSIC_PLAY_EN_RE =
 const INFO_OR_LYRICS_QUERY_RE =
   /(?:^|\s)(?:اشرح|شرح|وضح|توضيح|فسر|تفسير|حلل|تحليل|ترجم|ترجمة|كلمات|معني|تاريخ|معلومات|قصة|احكي|اذكر|مين\s+(?:اللي\s+)?غني|من\s+(?:اللي\s+)?غني|امتي\s+نزل|ليه|لماذا|ازاي|كيف|lyrics|explain|meaning|translate|who\s+sang)(?=$|\s)/i;
 
+const STANDALONE_STATEMENT_GUARD_RE =
+  /(?:^|\s)(?:حقق|حققت|نجاح|انتشر|انتشرت|اتحذف|اتمنع|اتعمل|اتعملت|نزل|نزلت|بتتكلم|بيتكلم|سمعتها|سمعته|عجبني|عجبتني|جميلة\s+جدا|حلوة\s+اوي|مش\s+عاجبني|كانت|كان|ليه|ازاي|فين|امتي|\?|\؟)(?=$|\s)/;
+
 const LEADING_VOCATIVE_AR_RE =
   /^(?:(?:من\s+فضلك|لو\s+سمحت|بعد\s+اذنك)\s+)*(?:(?:يا\s+)?(?:احمد(?:\s+ابو\s+النيل)?|ابو\s+النيل|صاحبي|باشا|كابتن|معلم|برنس)\s+)*(?:(?:من\s+فضلك|لو\s+سمحت|بعد\s+اذنك)\s+)*/;
 
 const AR_REQUEST_INTENT_PREFIX =
-  '(?:(?:ممكن|تقدر|ينفع)\\s+)?(?:(?:عايز|عاوز|نفسي|محتاج|حابب)\\s+(?:اسمع\\s+|تسمعني\\s+|تشغل(?:لي|ي)?\\s+|تبعت(?:لي)?\\s+|تجيب(?:لي)?\\s+|في\\s+)?|(?:(?:عايز|عاوز|نفسي|محتاج|حابب)\\s+(?:اسمع\\s+|تسمعني\\s+)?)?(?:شغل|تشغل|شغلي|تشغلي|شغللي|تشغللي|سمعني|تسمعني|سمعنا|اسمع|هات|هاتلي|هاتلنا|ابعت|ابعتلي|ابعتلنا|بعتلي|جيب|جيبلي|حط|حطلي|دور(?:لي)?\\s+علي)\\s+)';
+  '(?:(?:ممكن|تقدر|ينفع)\\s+)?(?:(?:عايز|عاوز|عايزك|عاوزك|نفسي|محتاج|حابب)\\s+(?:اسمع\\s+|تسمعني\\s+|تسمعنا\\s+|تشغل(?:لي|ي|نا)?\\s+|تبعت(?:لي|لنا)?\\s+|تجيب(?:لي|لنا)?\\s+|في\\s+)?|(?:(?:عايز|عاوز|نفسي|محتاج|حابب)\\s+(?:اسمع\\s+|تسمعني\\s+|تسمعنا\\s+)?)?(?:شغل|تشغل|شغلي|تشغلي|شغللي|تشغللي|شغلنا|تشغلنا|سمعني|تسمعني|سمعنا|تسمعنا|اسمع|هات|هاتلي|هاتلنا|ابعت|ابعتلي|ابعتلنا|بعتلي|جيب|جيبلي|جيبلنا|حط|حطلي|حطلنا|دور(?:لي|لنا)?\\s+علي)\\s+)';
 
 const EXPLICIT_AR_MUSIC_RE = new RegExp(
-  `^${AR_REQUEST_INTENT_PREFIX}(?:(?:لي|ليا|لنا)\\s+)?(اغنية|اغنيه|اغاني|الاغاني|مهرجان|مهرجانات|المهرجانات|تراك|تراكات|موسيقي|مزيكا|انشودة|اناشيد|سورة|تلاوة|كليب)(?:\\s+(.+))?$`
+  `^${AR_REQUEST_INTENT_PREFIX}(?:(?:لي|ليا|لنا)\\s+)?(?:اي\\s+)?(اغنية|اغنيه|اغاني|الاغاني|مهرجان|مهرجانات|المهرجانات|تراك|تراكات|موسيقي|مزيكا|انشودة|اناشيد|سورة|تلاوة|كليب)(?:\\s+(.+))?$`
 );
 
 const BARE_AR_PLAY_RE =
-  /^(?:(?:ممكن|تقدر|ينفع)\s+)?(?:شغل|تشغل|شغلي|تشغلي|شغللي|تشغللي|سمعني|تسمعني|سمعنا)\s+(?:لي\s+|ليا\s+|لنا\s+)?(.+)$/;
+  /^(?:(?:ممكن|تقدر|ينفع)\s+)?(?:(?:عايز|عاوز|نفسي|محتاج|حابب)\s+(?:اسمع|تسمعني|تسمعنا|تشغل(?:لي|ي|نا)?)|شغل|تشغل|شغلي|تشغلي|شغللي|تشغللي|شغلنا|تشغلنا|سمعني|تسمعني|سمعنا|تسمعنا)\s+(?:لي\s+|ليا\s+|لنا\s+)?(.+)$/;
 
-const EXPLICIT_EN_PLAY_RE =
-  /^(?:please\s+)?(?:play|put\s+on)\s+(?:the\s+|a\s+)?(?:(song|track|music|mahragan)\s+)?(.+)$/i;
+const EGYPTIAN_LISTEN_ANYTHING_RE =
+  /^(?:(?:ممكن|تقدر|ينفع)\s+)?(?:هات|هاتلي|هاتلنا|عايز|عاوز|نفسي|محتاج|حابب|جيب|جيبلي|ابعتلي)\s+(?:لي\s+|ليا\s+|لنا\s+)?((?:اي\s+)?حاجة(?:\s+(?:تتسمع|نسمعها|هادئة|هاديه|هادية|رايقة|حزينة|حزين|رومانسية|طرب|شعبي|فرح|سعيدة|حماسية|حلوة|ترويق|مصرية))?)$/;
+
+const STANDALONE_AR_MUSIC_RE =
+  /^(?:اي\s+)?(اغنية|اغنيه|اغاني|الاغاني|مهرجان|مهرجانات|المهرجانات|تراك|تراكات|موسيقي|مزيكا|انشودة|اناشيد|سورة|تلاوة)(?:\s+(.+))?$/;
 
 const KEEP_CATEGORY_PREFIXES = new Set([
   'مهرجان',
@@ -70,27 +76,16 @@ const KEEP_CATEGORY_PREFIXES = new Set([
   'تلاوة',
 ]);
 
-function getDefaultQueryForCategory(categoryNorm: string): string {
-  if (
-    categoryNorm === 'مهرجان' ||
-    categoryNorm === 'مهرجانات' ||
-    categoryNorm === 'المهرجانات'
-  ) {
-    return 'أحدث مهرجانات';
-  }
+// Mood / genre / descriptive adjectives where keeping "أغنية" makes the search much better
+const MOOD_DESCRIPTOR_RE =
+  /^(?:حزينة|حزين|هادئة|هادية|هادي|رايقة|رومانسية|رومانسي|سعيدة|فرح|طرب|حماسية|شعبية|شعبي|قديمة|جديدة|عربية|مصرية|اجنبية|عالمية|رياضة|مذاكرة|تركيز|حلوة|جميلة|كلاسيك)(?:\s|$)/;
+
+function getDefaultQueryForCategory(origCategory: string, categoryNorm: string): string {
+  const cleanOrig = origCategory.replace(/^ال/, '').trim();
   if (categoryNorm === 'تراك' || categoryNorm === 'تراكات') {
-    return 'أحدث تراكات';
+    return 'تراكات عربية';
   }
-  if (categoryNorm === 'موسيقي' || categoryNorm === 'مزيكا') {
-    return 'أحدث موسيقى';
-  }
-  if (categoryNorm === 'انشودة' || categoryNorm === 'اناشيد') {
-    return 'أحدث أناشيد';
-  }
-  if (categoryNorm === 'سورة' || categoryNorm === 'تلاوة') {
-    return 'تلاوة قرآن كريم';
-  }
-  return 'أحدث أغاني';
+  return cleanOrig || 'أغنية';
 }
 
 function stripLeadingVocativeRaw(raw: string): string {
@@ -100,6 +95,9 @@ function stripLeadingVocativeRaw(raw: string): string {
   out = out.replace(vocativeRawRe, '').trim();
   return out;
 }
+
+const EXPLICIT_EN_PLAY_RE =
+  /^(?:please\s+)?(?:play|put\s+on)\s+(?:the\s+|a\s+)?(?:(song|track|music|mahragan)\s+)?(.+)$/i;
 
 export function parseMusicCommand(
   rawText: string,
@@ -145,32 +143,35 @@ export function parseMusicCommand(
   const cleanedRaw = stripLeadingVocativeRaw(trimmed.replace(/[.,،!؟?]+$/g, '').trim());
   const normalizedClean = normalizeForMatch(cleanedRaw);
 
-  // Explicit Arabic music/mahragan command (with or without title)
+  // 1. Explicit Arabic music/mahragan request with verb ("هات مهرجان", "عايز أغنية حزينة", "شغل أغنية تملي معاك")
   const explicitAr = normalizedClean.match(EXPLICIT_AR_MUSIC_RE);
   if (explicitAr) {
     const category = explicitAr[1];
     const queryNorm = (explicitAr[2] || '').trim();
 
+    const origMatch = cleanedRaw
+      .replace(ARABIC_DIACRITICS_RE, '')
+      .match(
+        /^(?:(?:ممكن|تقدر|ينفع)\s+)?(?:(?:عايز|عاوز|عايزك|عاوزك|نفسي|محتاج|حابب)\s+(?:أسمع\s+|اسمع\s+|تسمعني\s+|تسمعنا\s+|تشغل(?:لي|ي|نا)?\s+|تبعت(?:لي|لنا)?\s+|تجيب(?:لي|لنا)?\s+|في\s+)?)?(?:شغل|تشغل|شغلي|تشغلي|شغللي|تشغللي|شغلنا|تشغلنا|سمعني|تسمعني|سمعنا|تسمعنا|اسمع|هات|هاتلي|هاتلنا|ابعت|ابعتلي|ابعتلنا|بعتلي|جيب|جيبلي|جيبلنا|حط|حطلي|حطلنا|دور(?:لي|لنا)?\s+عل[ىي])?\s*(?:لي|لى|ليا|لنا)?\s*(?:أي|اي)?\s*(أغنية|اغنية|اغنيه|أغاني|اغاني|الأغاني|الاغاني|مهرجان|مهرجانات|المهرجانات|تراك|تراكات|موسيقى|موسيقي|مزيكا|أنشودة|انشودة|أناشيد|اناشيد|سورة|تلاوة|كليب)(?:\s+(.+))?$/i
+      );
+    const origCategory = origMatch?.[1] || category;
+
     if (!queryNorm) {
-      return { type: 'play', query: getDefaultQueryForCategory(category) };
+      return { type: 'play', query: getDefaultQueryForCategory(origCategory, category) };
     }
 
     if (queryNorm.length >= 2 && !NON_MUSIC_PLAY_AR_RE.test(queryNorm)) {
-      const origMatch = cleanedRaw
-        .replace(ARABIC_DIACRITICS_RE, '')
-        .match(
-          /^(?:(?:ممكن|تقدر|ينفع)\s+)?(?:(?:عايز|عاوز|نفسي|محتاج|حابب)\s+(?:أسمع\s+|اسمع\s+|تسمعني\s+|تشغل(?:لي|ي)?\s+|تبعت(?:لي)?\s+|تجيب(?:لي)?\s+)?)?(?:شغل|تشغل|شغلي|تشغلي|شغللي|تشغللي|سمعني|تسمعني|سمعنا|اسمع|هات|هاتلي|هاتلنا|ابعت|ابعتلي|ابعتلنا|بعتلي|جيب|جيبلي|حط|حطلي|دور(?:لي)?\s+عل[ىي])?\s*(?:لي|لى|ليا|لنا)?\s*(أغنية|اغنية|اغنيه|أغاني|اغاني|الأغاني|الاغاني|مهرجان|مهرجانات|المهرجانات|تراك|تراكات|موسيقى|موسيقي|مزيكا|أنشودة|انشودة|أناشيد|اناشيد|سورة|تلاوة|كليب)(?:\s+(.+))?$/i
-        );
-      const origCategory = origMatch?.[1] || category;
       const origRest = (origMatch?.[2] || queryNorm).trim();
-      const searchQuery = KEEP_CATEGORY_PREFIXES.has(category)
+      const shouldKeepCategory =
+        KEEP_CATEGORY_PREFIXES.has(category) || MOOD_DESCRIPTOR_RE.test(queryNorm);
+      const searchQuery = shouldKeepCategory
         ? `${category.startsWith('مهرجان') ? 'مهرجان' : origCategory} ${origRest}`.trim()
         : origRest;
       return { type: 'play', query: searchQuery };
     }
   }
 
-  // Bare Arabic "شغّل <artist/song>" / "يا أحمد شغل <artist/song>" without category word
+  // 2. Bare Arabic "شغل أي حاجة" / "شغلنا عمرو دياب" / "سمعني عصام صاصا" / "عايز أسمع أي حاجة"
   const bareAr = normalizedClean.match(BARE_AR_PLAY_RE);
   if (bareAr) {
     const restNorm = bareAr[1].trim();
@@ -178,7 +179,7 @@ export function parseMusicCommand(
       const origBare = cleanedRaw
         .replace(ARABIC_DIACRITICS_RE, '')
         .match(
-          /^(?:(?:ممكن|تقدر|ينفع)\s+)?(?:شغل|تشغل|شغلي|تشغلي|شغللي|تشغللي|سمعني|تسمعني|سمعنا)\s+(?:لي|لى|ليا|لنا\s+)?(.+)$/i
+          /^(?:(?:ممكن|تقدر|ينفع)\s+)?(?:(?:عايز|عاوز|نفسي|محتاج|حابب)\s+(?:أسمع|اسمع|تسمعني|تسمعنا|تشغل(?:لي|ي|نا)?)|شغل|تشغل|شغلي|تشغلي|شغللي|تشغللي|شغلنا|تشغلنا|سمعني|تسمعني|سمعنا|تسمعنا)\s+(?:لي\s+|لى\s+|ليا\s+|لنا\s+)?(.+)$/i
         );
       const query = (origBare?.[1] || restNorm).trim();
       if (query.length >= 2) {
@@ -187,7 +188,34 @@ export function parseMusicCommand(
     }
   }
 
-  // English explicit: "play song ...", "play مهرجان ..."
+  // 3. Egyptian listening catch-all with "هات أي حاجة ..." / "عايز حاجة حزينة" / "هاتلي حاجة تتسمع"
+  const listenAnythingMatch = normalizedClean.match(EGYPTIAN_LISTEN_ANYTHING_RE);
+  if (listenAnythingMatch) {
+    const origTail = cleanedRaw
+      .replace(ARABIC_DIACRITICS_RE, '')
+      .match(
+        /^(?:(?:ممكن|تقدر|ينفع)\s+)?(?:هات|هاتلي|هاتلنا|عايز|عاوز|نفسي|محتاج|حابب|جيب|جيبلي|ابعتلي)\s+(?:لي\s+|ليا\s+|لنا\s+)?(.+)$/i
+      );
+    const query = (origTail?.[1] || listenAnythingMatch[1] || 'أي حاجة').trim();
+    if (query.length >= 2) {
+      return { type: 'play', query };
+    }
+  }
+
+  // 4. Standalone Arabic music/mood phrase without verb (e.g., "أغنية حزينة", "مهرجان عصام صاصا")
+  const standaloneAr = normalizedClean.match(STANDALONE_AR_MUSIC_RE);
+  if (standaloneAr && !STANDALONE_STATEMENT_GUARD_RE.test(normalizedClean)) {
+    const wordCount = normalizedClean.split(/\s+/).length;
+    const tail = (standaloneAr[2] || '').trim();
+    if (wordCount <= 5 && !NON_MUSIC_PLAY_AR_RE.test(tail)) {
+      const cleanStandalone = cleanedRaw.replace(ARABIC_DIACRITICS_RE, '').trim();
+      if (cleanStandalone.length >= 2) {
+        return { type: 'play', query: cleanStandalone };
+      }
+    }
+  }
+
+  // 5. English explicit: "play song ...", "play anything", "play sad song"
   const enMatch = cleanedRaw.match(EXPLICIT_EN_PLAY_RE);
   if (enMatch) {
     const enCategory = enMatch[1]?.toLowerCase() || '';

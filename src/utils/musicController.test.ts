@@ -29,6 +29,32 @@ test('parseAlexaMusicCommand supports full Egyptian Arabic music command suite',
     playlistName: 'أغاني طرب',
     query: 'أغاني طرب',
   });
+  assert.deepEqual(parseAlexaMusicCommand('عايز أغاني هادئة'), {
+    type: 'playlist',
+    playlistName: 'أغاني هادئة',
+    query: 'أغاني هادئة',
+  });
+  assert.deepEqual(parseAlexaMusicCommand('شغلنا أغاني رومانسية'), {
+    type: 'playlist',
+    playlistName: 'أغاني رومانسية',
+    query: 'أغاني رومانسية',
+  });
+  assert.deepEqual(parseAlexaMusicCommand('هات مهرجان'), {
+    type: 'play',
+    query: 'مهرجان',
+  });
+  assert.deepEqual(parseAlexaMusicCommand('شغل أي حاجة'), {
+    type: 'play',
+    query: 'أي حاجة',
+  });
+  assert.deepEqual(parseAlexaMusicCommand('أغنية حزينة'), {
+    type: 'play',
+    query: 'أغنية حزينة',
+  });
+  assert.deepEqual(parseAlexaMusicCommand('سمعني تامر حسني'), {
+    type: 'play',
+    query: 'تامر حسني',
+  });
 
   // Stop/Close vs Pause vs Resume
   assert.deepEqual(parseAlexaMusicCommand('وقف', { hasActiveTrack: true }), {
@@ -142,6 +168,12 @@ test('MUSIC_LIVE_TOOLS and mapToolCallToAlexaCommand map all 9 Gemini Live music
     'set_volume',
     'get_player_status',
   ]);
+  const playMusicTool = MUSIC_LIVE_TOOLS[0].functionDeclarations.find((d) => d.name === 'play_music');
+  assert.ok(playMusicTool);
+  assert.match(playMusicTool.description, /NEVER ask/i);
+  assert.match(playMusicTool.description, /هات مهرجان/);
+  assert.match(playMusicTool.description, /شغل أي حاجة/);
+  assert.match(playMusicTool.description, /أغنية حزينة/);
 
   assert.deepEqual(mapToolCallToAlexaCommand('play_music', { query: 'Tamally Maak' }), {
     type: 'play',
