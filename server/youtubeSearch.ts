@@ -292,174 +292,189 @@ export interface MusicSearchResult {
   providerNote?: string;
 }
 
-const PLAYLIST_QUERY_EXPANSIONS: Array<{
-  pattern: RegExp;
-  labelAr: string;
-  labelEn: string;
-  queries: string[];
-}> = [
-  {
-    pattern: /(?:هادئ[ةه]|هادي[ةه]?|رايق[ةه]|استرخاء|chill|calm|relax|soft|lofi|sleep)/i,
-    labelAr: 'قائمة أغاني هادئة',
-    labelEn: 'Chill & Calm Playlist',
-    queries: ['Amr Diab Tamally Maak', 'Sherine', 'Fairuz', 'Cairokee'],
-  },
-  {
-    pattern: /(?:رومانسي[ةه]?|حب|عشق|romantic|love)/i,
-    labelAr: 'قائمة أغاني رومانسية',
-    labelEn: 'Romantic Playlist',
-    queries: ['Amr Diab', 'Elissa', 'Tamer Hosny', 'Wael Jassar'],
-  },
-  {
-    pattern: /(?:طرب|كلاسيك|قديم[ةه]?|زمان|ام كلثوم|عبد الحليم|فيروز)/i,
-    labelAr: 'قائمة طرب أصيل',
-    labelEn: 'Classic Tarab Playlist',
-    queries: ['Umm Kulthum', 'Abdel Halim Hafez', 'Fairuz', 'Warda'],
-  },
-  {
-    pattern: /(?:مهرجان|مهرجانات|شعبي|حماسي[ةه]?|حماس|رياض[ةه]|workout|party)/i,
-    labelAr: 'قائمة مهرجانات وحماس',
-    labelEn: 'Mahraganat & Energy Playlist',
-    queries: ['Ahmed Saad', 'Essam Sasa', 'Wegz', 'Hassan Shakosh'],
-  },
-  {
-    pattern: /(?:احدث|جديد[ةه]?|ترند|trending|hits|top)/i,
-    labelAr: 'أحدث الأغاني الرائجة',
-    labelEn: 'Top Hits Playlist',
-    queries: ['Amr Diab', 'Wegz', 'Ahmed Saad', 'Tamer Hosny'],
-  },
-];
-
-function normalizePlaylistLookup(text: string): string {
-  return text
-    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
-    .replace(/[أإآ]/g, 'ا')
-    .replace(/ى/g, 'ي')
-    .replace(/ة/g, 'ه')
-    .replace(/\s+/g, ' ')
+export function parseDurationTextToSec(raw: unknown): number | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const parts = raw
     .trim()
-    .toLowerCase();
+    .split(':')
+    .map((p) => Number(p.trim()));
+  if (parts.length < 2 || parts.length > 3 || parts.some((n) => !Number.isFinite(n) || n < 0)) {
+    return undefined;
+  }
+  if (parts.length === 2) {
+    return parts[0] * 60 + parts[1];
+  }
+  return parts[0] * 3600 + parts[1] * 60 + parts[2];
 }
 
-export function resolvePlaylistQueries(rawQuery: string): {
-  queries: string[];
-  playlistTitleAr?: string;
-  playlistTitleEn?: string;
-} {
-  const clean = normalizeYouTubeQuery(rawQuery);
-  const normalized = normalizePlaylistLookup(clean);
-  for (const preset of PLAYLIST_QUERY_EXPANSIONS) {
-    if (preset.pattern.test(normalized) || preset.pattern.test(clean)) {
-      return {
-        queries: preset.queries,
-        playlistTitleAr: preset.labelAr,
-        playlistTitleEn: preset.labelEn,
-      };
+function extractJsonObjectAfterMarker(html: string, marker: string): unknown | null {
+  const idx = html.indexOf(marker);
+  if (idx < 0) return null;
+  const start = html.indexOf('{', idx + marker.length);
+  if (start < 0) return null;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < html.length; i += 1) {
+    const ch = html[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        try {
+          return JSON.parse(html.slice(start, i + 1));
+        } catch {
+          return null;
+        }
+      }
     }
   }
-  return { queries: [clean] };
+  return null;
 }
 
-interface ItunesResultItem {
-  trackId?: number;
-  trackName?: string;
-  artistName?: string;
-  previewUrl?: string;
-  trackViewUrl?: string;
-  trackTimeMillis?: number;
+function extractTextFromRuns(node: unknown): string {
+  if (!node || typeof node !== 'object') return '';
+  const record = node as { simpleText?: unknown; runs?: Array<{ text?: unknown }> };
+  if (typeof record.simpleText === 'string') return record.simpleText;
+  if (Array.isArray(record.runs)) {
+    return record.runs.map((r) => (typeof r?.text === 'string' ? r.text : '')).join('');
+  }
+  return '';
 }
 
-interface AudiusTrackItem {
-  id?: string;
-  title?: string;
-  duration?: number;
-  permalink?: string;
-  user?: {
-    name?: string;
-  };
-}
+export function parseYouTubeHtmlTracks(html: string, maxResults = 8): MusicAudioTrack[] {
+  const initialData =
+    extractJsonObjectAfterMarker(html, 'var ytInitialData =') ??
+    extractJsonObjectAfterMarker(html, 'window["ytInitialData"] =') ??
+    extractJsonObjectAfterMarker(html, 'ytInitialData =');
 
-async function fetchItunesMusicTracks(
-  query: string,
-  fetchFn: typeof fetch,
-  limit = 8
-): Promise<MusicAudioTrack[]> {
-  try {
-    const url = new URL('https://itunes.apple.com/search');
-    url.searchParams.set('term', query);
-    url.searchParams.set('media', 'music');
-    url.searchParams.set('entity', 'song');
-    url.searchParams.set('limit', String(limit));
-
-    const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-      ? AbortSignal.timeout(4500)
-      : undefined;
-    const res = await fetchFn(url.toString(), {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      ...(signal ? { signal } : {}),
-    });
-    if (!res.ok) return [];
-    const data = (await res.json().catch(() => ({}))) as { results?: ItunesResultItem[] };
-    const items = Array.isArray(data.results) ? data.results : [];
-    const tracks: MusicAudioTrack[] = [];
-    for (const item of items) {
-      if (!item.previewUrl || !item.trackName) continue;
-      const trackId = String(item.trackId ?? `${item.trackName}-${item.artistName ?? ''}`);
-      tracks.push({
-        id: `itunes:${trackId}`,
-        title: item.trackName.trim(),
-        artist: (item.artistName || 'Unknown Artist').trim(),
-        audioUrl: item.previewUrl,
-        externalUrl: item.trackViewUrl,
-        // Official iTunes preview clips are ~30 seconds long
-        durationSec: 30,
-        isPreview: true,
-        source: 'itunes',
-      });
-    }
-    return tracks;
-  } catch {
+  if (!initialData || typeof initialData !== 'object') {
     return [];
   }
+
+  const tracks: MusicAudioTrack[] = [];
+  const seenIds = new Set<string>();
+  const stack: unknown[] = [initialData];
+
+  while (stack.length > 0 && tracks.length < maxResults) {
+    const current = stack.pop();
+    if (!current || typeof current !== 'object') continue;
+
+    if (Array.isArray(current)) {
+      for (let i = current.length - 1; i >= 0; i -= 1) {
+        stack.push(current[i]);
+      }
+      continue;
+    }
+
+    const obj = current as Record<string, unknown>;
+    const renderer = obj.videoRenderer as Record<string, unknown> | undefined;
+    if (renderer && typeof renderer === 'object') {
+      const rawId = renderer.videoId;
+      if (isValidYouTubeVideoId(rawId)) {
+        const videoId = rawId.trim();
+        if (!seenIds.has(videoId)) {
+          const title = decodeHtmlEntities(extractTextFromRuns(renderer.title).trim());
+          const artist =
+            decodeHtmlEntities(
+              (
+                extractTextFromRuns(renderer.ownerText) ||
+                extractTextFromRuns(renderer.longBylineText) ||
+                extractTextFromRuns(renderer.shortBylineText) ||
+                'YouTube'
+              ).trim()
+            ) || 'YouTube';
+          const durationStr = extractTextFromRuns(renderer.lengthText);
+          const durationSec = parseDurationTextToSec(durationStr);
+
+          // Skip livestreams without finite duration when clearly marked live
+          const badges = Array.isArray(renderer.badges) ? renderer.badges : [];
+          const isLive =
+            durationSec === undefined &&
+            badges.some((b) => JSON.stringify(b).toUpperCase().includes('"LIVE"'));
+
+          if (title && !isLive) {
+            seenIds.add(videoId);
+            tracks.push({
+              id: `youtube:${videoId}`,
+              title,
+              artist,
+              youtubeVideoId: videoId,
+              externalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+              durationSec,
+              isPreview: false,
+              source: 'youtube',
+            });
+          }
+        }
+      }
+      continue;
+    }
+
+    const values = Object.values(obj);
+    for (let i = values.length - 1; i >= 0; i -= 1) {
+      if (values[i] && typeof values[i] === 'object') {
+        stack.push(values[i]);
+      }
+    }
+  }
+
+  return tracks;
 }
 
-async function fetchAudiusMusicTracks(
-  query: string,
-  fetchFn: typeof fetch,
-  limit = 6
-): Promise<MusicAudioTrack[]> {
-  try {
-    const url = new URL('https://discoveryprovider.audius.co/v1/tracks/search');
-    url.searchParams.set('query', query);
-    url.searchParams.set('limit', String(limit));
+export async function searchYouTubeHtmlTracks(options: {
+  query: string;
+  language?: 'ar' | 'en';
+  maxResults?: number;
+  fetchImpl?: typeof fetch;
+}): Promise<MusicAudioTrack[]> {
+  const cleanQuery = normalizeYouTubeQuery(options.query);
+  if (!cleanQuery) return [];
+  const lang: 'ar' | 'en' = options.language === 'en' ? 'en' : 'ar';
+  const fetchFn = options.fetchImpl ?? fetch;
+  const maxResults = Math.min(12, Math.max(1, options.maxResults ?? 8));
 
-    const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-      ? AbortSignal.timeout(4500)
-      : undefined;
+  try {
+    const url = new URL('https://www.youtube.com/results');
+    url.searchParams.set('search_query', cleanQuery);
+    url.searchParams.set('hl', lang);
+    url.searchParams.set('gl', lang === 'ar' ? 'EG' : 'US');
+
+    const signal =
+      typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(5500)
+        : undefined;
+
     const res = await fetchFn(url.toString(), {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Accept-Language': lang === 'ar' ? 'ar-EG,ar;q=0.9,en;q=0.8' : 'en-US,en;q=0.9',
+        Accept: 'text/html,application/xhtml+xml',
+      },
       ...(signal ? { signal } : {}),
     });
+
     if (!res.ok) return [];
-    const json = (await res.json().catch(() => ({}))) as { data?: AudiusTrackItem[] };
-    const items = Array.isArray(json.data) ? json.data : [];
-    const tracks: MusicAudioTrack[] = [];
-    for (const item of items) {
-      if (!item.id || !item.title) continue;
-      tracks.push({
-        id: `audius:${item.id}`,
-        title: item.title.trim(),
-        artist: (item.user?.name || 'Audius Artist').trim(),
-        audioUrl: `https://discoveryprovider.audius.co/v1/tracks/${encodeURIComponent(item.id)}/stream`,
-        externalUrl: item.permalink ? `https://audius.co${item.permalink}` : undefined,
-        durationSec: typeof item.duration === 'number' && item.duration > 0 ? Math.round(item.duration) : undefined,
-        isPreview: false,
-        source: 'audius',
-      });
-    }
-    return tracks;
+    const html = await res.text();
+    return parseYouTubeHtmlTracks(html, maxResults);
   } catch {
     return [];
   }
@@ -484,86 +499,59 @@ export async function searchMusicTracks(options: {
 
   const fetchFn = options.fetchImpl ?? fetch;
   const maxResults = Math.min(12, Math.max(1, options.maxResults ?? 8));
-  const resolvedPlaylist = resolvePlaylistQueries(cleanQuery);
-  const subQueries = resolvedPlaylist.queries.slice(0, 4);
-
   const collected: MusicAudioTrack[] = [];
-  const seenKeys = new Set<string>();
 
-  const pushUnique = (track: MusicAudioTrack) => {
-    const key = `${track.title.toLowerCase()}::${track.artist.toLowerCase()}`;
-    if (seenKeys.has(key)) return;
-    seenKeys.add(key);
-    collected.push(track);
-  };
-
-  if (subQueries.length === 1) {
-    const [audiusTracks, itunesTracks] = await Promise.all([
-      fetchAudiusMusicTracks(subQueries[0], fetchFn, 4),
-      fetchItunesMusicTracks(subQueries[0], fetchFn, 8),
-    ]);
-    // Put full-length Audius matches when title strongly overlaps, then iTunes official tracks
-    for (const t of itunesTracks) pushUnique(t);
-    for (const t of audiusTracks) pushUnique(t);
-  } else {
-    const batches = await Promise.all(
-      subQueries.map(async (q) => {
-        const [au, it] = await Promise.all([
-          fetchAudiusMusicTracks(q, fetchFn, 2),
-          fetchItunesMusicTracks(q, fetchFn, 3),
-        ]);
-        return [...it.slice(0, 2), ...au.slice(0, 1)];
-      })
-    );
-    for (const batch of batches) {
-      for (const t of batch) pushUnique(t);
-    }
-  }
-
-  // Optional YouTube Data API enrichment/fallback ONLY when YOUTUBE_API_KEY is configured
+  // 1. Primary: YouTube Data API v3 when YOUTUBE_API_KEY is configured
   const ytKey = (options.apiKey ?? process.env.YOUTUBE_API_KEY ?? '').trim();
-  if (collected.length === 0 && ytKey && ytKey !== 'MY_YOUTUBE_API_KEY') {
+  if (ytKey && ytKey !== 'MY_YOUTUBE_API_KEY') {
     try {
       const ytRes = await searchEmbeddableYouTubeTracks({
         query: cleanQuery,
         language: lang,
-        maxResults: 5,
+        maxResults,
         apiKey: ytKey,
         fetchImpl: fetchFn,
       });
       for (const yt of ytRes.tracks) {
-        pushUnique({
+        collected.push({
           id: `youtube:${yt.videoId}`,
           title: yt.title,
           artist: yt.channelTitle || 'YouTube',
           youtubeVideoId: yt.videoId,
           externalUrl: `https://www.youtube.com/watch?v=${yt.videoId}`,
+          isPreview: false,
           source: 'youtube',
         });
       }
     } catch {
-      // Keep clean error below if nothing found
+      // Fall through to direct YouTube HTML search below
     }
+  }
+
+  // 2. Primary fallback: Direct YouTube web search using the user's exact query (full songs)
+  if (collected.length === 0) {
+    const htmlTracks = await searchYouTubeHtmlTracks({
+      query: cleanQuery,
+      language: lang,
+      maxResults,
+      fetchImpl: fetchFn,
+    });
+    collected.push(...htmlTracks);
   }
 
   if (collected.length === 0) {
     throw new YouTubeSearchError(
       lang === 'ar'
-        ? `لم نجد مقاطع صوتية متاحة للتشغيل لـ "${cleanQuery}" حالياً.`
-        : `No playable audio tracks found for "${cleanQuery}" right now.`,
+        ? `لم نجد نتائج يوتيوب متاحة لـ "${cleanQuery}" حالياً.`
+        : `No YouTube songs found for "${cleanQuery}" right now.`,
       404,
       'NO_AUDIO_RESULTS'
     );
   }
 
-  const finalTracks = collected.slice(0, maxResults);
-  const playlistTitle =
-    lang === 'ar' ? resolvedPlaylist.playlistTitleAr : resolvedPlaylist.playlistTitleEn;
-
   return {
     query: cleanQuery,
-    playlistTitle,
-    tracks: finalTracks,
+    tracks: collected.slice(0, maxResults),
   };
 }
 

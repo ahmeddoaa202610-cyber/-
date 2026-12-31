@@ -89,16 +89,18 @@ test('computeListeningPose applies attentive tilt and nodding when listening and
   assert.ok(typeof listening.nodOffsetPx === 'number');
 });
 
-test('computeSpeechGesture returns 0 motion when closed and rhythmic nodding with hand motion during speech', () => {
+test('computeSpeechGesture returns 0 motion when closed and subtle nodding with zero hand motion during speech', () => {
   const silent = computeSpeechGesture(2.0, 0);
   assert.equal(silent.speechNodPx, 0);
   assert.equal(silent.handOffsetPx, 0);
+  assert.equal(silent.handRotationRad, 0);
   assert.equal(silent.headScale, 1);
 
   const speaking = computeSpeechGesture(2.0, 0.75);
   assert.ok(speaking.headScale > 1);
   assert.ok(typeof speaking.speechNodPx === 'number');
-  assert.ok(typeof speaking.handOffsetPx === 'number');
+  assert.equal(speaking.handOffsetPx, 0);
+  assert.equal(speaking.handRotationRad, 0);
 });
 
 test('charToArabicViseme maps Arabic vowels and consonants accurately', () => {

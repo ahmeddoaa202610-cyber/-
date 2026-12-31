@@ -21,24 +21,39 @@ test('parseAlexaMusicCommand supports full Egyptian Arabic music command suite',
   });
   assert.deepEqual(parseAlexaMusicCommand('شغّل قائمة أغاني هادئة'), {
     type: 'playlist',
-    playlistName: 'هادئه',
-    query: 'هادئه',
+    playlistName: 'أغاني هادئة',
+    query: 'أغاني هادئة',
   });
   assert.deepEqual(parseAlexaMusicCommand('شغّل أغاني طرب'), {
     type: 'playlist',
-    playlistName: 'طرب',
-    query: 'طرب',
+    playlistName: 'أغاني طرب',
+    query: 'أغاني طرب',
   });
 
-  // Pause vs Stop/Close vs Resume
-  assert.deepEqual(parseAlexaMusicCommand('وقف الأغنية', { hasActiveTrack: true }), {
-    type: 'pause',
+  // Stop/Close vs Pause vs Resume
+  assert.deepEqual(parseAlexaMusicCommand('وقف', { hasActiveTrack: true }), {
+    type: 'stop',
   });
-  assert.deepEqual(parseAlexaMusicCommand('وقف الموسيقى', { hasActiveTrack: false }), {
-    type: 'pause',
+  assert.deepEqual(parseAlexaMusicCommand('اقفل', { hasActiveTrack: true }), {
+    type: 'stop',
   });
   assert.deepEqual(parseAlexaMusicCommand('اقفل الأغنية', { hasActiveTrack: true }), {
     type: 'stop',
+  });
+  assert.deepEqual(parseAlexaMusicCommand('وقف الأغنية', { hasActiveTrack: true }), {
+    type: 'stop',
+  });
+  assert.deepEqual(parseAlexaMusicCommand('وقف الموسيقى', { hasActiveTrack: false }), {
+    type: 'stop',
+  });
+  assert.deepEqual(parseAlexaMusicCommand('كفاية', { hasActiveTrack: true }), {
+    type: 'stop',
+  });
+  assert.deepEqual(parseAlexaMusicCommand('اسكت', { hasActiveTrack: true }), {
+    type: 'stop',
+  });
+  assert.deepEqual(parseAlexaMusicCommand('إيقاف مؤقت', { hasActiveTrack: true }), {
+    type: 'pause',
   });
   assert.deepEqual(parseAlexaMusicCommand('كمّل تشغيل', { hasActiveTrack: true }), {
     type: 'resume',
@@ -46,11 +61,14 @@ test('parseAlexaMusicCommand supports full Egyptian Arabic music command suite',
   assert.deepEqual(parseAlexaMusicCommand('شغّل تاني', { hasActiveTrack: true }), {
     type: 'resume',
   });
-  assert.deepEqual(parseAlexaMusicCommand('كمّل', { hasActiveTrack: true, isPlaying: false }), {
+  assert.deepEqual(parseAlexaMusicCommand('كمّل', { hasActiveTrack: false, hasLastPlayed: true }), {
     type: 'resume',
   });
 
   // Next & Previous
+  assert.deepEqual(parseAlexaMusicCommand('التالي', { hasActiveTrack: true }), {
+    type: 'next',
+  });
   assert.deepEqual(parseAlexaMusicCommand('شغّل الأغنية اللي بعدها', { hasActiveTrack: true }), {
     type: 'next',
   });

@@ -1638,9 +1638,26 @@ export default function App() {
         preDuckVolumeRef.current = null;
       }
 
+      const prevActiveMusicMsgId = musicEngineRef.current.activeMessageId;
       const outcome = await musicEngine.executeAlexaCommand(cmd, {
         skipDedup: options?.skipDedup,
       });
+
+      if (cmd.type === 'stop') {
+        const closedText =
+          settings.language === 'ar' ? 'تم إغلاق مشغل الموسيقى.' : 'Music player closed.';
+        setConversations((prev) =>
+          prev.map((c) => ({
+            ...c,
+            messages: c.messages.map((m) =>
+              m.type === 'music' && (!prevActiveMusicMsgId || m.id === prevActiveMusicMsgId)
+                ? { ...m, type: 'text', isStreaming: false, musicTracks: undefined, content: closedText }
+                : m
+            ),
+          }))
+        );
+      }
+
       const replyText = settings.language === 'ar' ? outcome.replyAr : outcome.replyEn;
       if (replyText) {
         const msgId = generateId();
@@ -1738,7 +1755,7 @@ export default function App() {
 
         const snap = musicEngineRef.current.stateRef.current;
         const alexaCmd = parseAlexaMusicCommand(text, {
-          hasActiveTrack: Boolean(snap.currentTrack),
+          hasActiveTrack: Boolean(snap.currentTrack || snap.isLoading),
           isPlaying: snap.isPlaying,
           hasLastPlayed: musicEngineRef.current.hasSavedHistory,
         });
@@ -2038,11 +2055,27 @@ export default function App() {
       if (cmd.type === 'volume_up' || cmd.type === 'volume_down' || cmd.type === 'set_volume') {
         preDuckVolumeRef.current = null;
       }
-      return musicEngineRef.current.executeAlexaCommand(cmd, {
+      const prevActiveMusicMsgId = musicEngineRef.current.activeMessageId;
+      const outcome = await musicEngineRef.current.executeAlexaCommand(cmd, {
         skipDedup: options?.skipDedup,
       });
+      if (cmd.type === 'stop') {
+        const closedText =
+          settings.language === 'ar' ? 'تم إغلاق مشغل الموسيقى.' : 'Music player closed.';
+        setConversations((prev) =>
+          prev.map((c) => ({
+            ...c,
+            messages: c.messages.map((m) =>
+              m.type === 'music' && (!prevActiveMusicMsgId || m.id === prevActiveMusicMsgId)
+                ? { ...m, type: 'text', isStreaming: false, musicTracks: undefined, content: closedText }
+                : m
+            ),
+          }))
+        );
+      }
+      return outcome;
     },
-    [ensureConversation, runAlexaCommandInChat]
+    [ensureConversation, runAlexaCommandInChat, settings.language]
   );
 
   const handleMusicCommandText = useCallback(
@@ -2073,7 +2106,7 @@ export default function App() {
 
       const snap = musicEngineRef.current.stateRef.current;
       const cmd = parseAlexaMusicCommand(text, {
-        hasActiveTrack: Boolean(snap.currentTrack),
+        hasActiveTrack: Boolean(snap.currentTrack || snap.isLoading),
         isPlaying: snap.isPlaying,
         hasLastPlayed: musicEngineRef.current.hasSavedHistory,
       });
@@ -3008,6 +3041,7 @@ export default function App() {
                     currentIndex={musicEngine.currentIndex}
                     isPlaying={musicEngine.isPlaying}
                     isLoading={musicEngine.isLoading}
+                    autoplayBlocked={musicEngine.autoplayBlocked}
                     currentTimeSec={musicEngine.currentTimeSec}
                     durationSec={musicEngine.durationSec}
                     volume={musicEngine.volume}
@@ -3019,7 +3053,13 @@ export default function App() {
                     onPrevious={musicEngine.previousTrack}
                     onVolumeChange={(v) => musicEngine.setVolume(v, v === 0)}
                     onToggleMute={musicEngine.toggleMute}
-                    onClose={musicEngine.stopAndClose}
+                    onClose={() => {
+                      if (musicEngine.activeMessageId) {
+                        handleCloseMusicMessage(musicEngine.activeMessageId);
+                      } else {
+                        musicEngine.stopAndClose();
+                      }
+                    }}
                   />
                 )}
               <Composer
@@ -3120,6 +3160,7 @@ export default function App() {
                     currentIndex={musicEngine.currentIndex}
                     isPlaying={musicEngine.isPlaying}
                     isLoading={musicEngine.isLoading}
+                    autoplayBlocked={musicEngine.autoplayBlocked}
                     currentTimeSec={musicEngine.currentTimeSec}
                     durationSec={musicEngine.durationSec}
                     volume={musicEngine.volume}
@@ -3131,7 +3172,13 @@ export default function App() {
                     onPrevious={musicEngine.previousTrack}
                     onVolumeChange={(v) => musicEngine.setVolume(v, v === 0)}
                     onToggleMute={musicEngine.toggleMute}
-                    onClose={musicEngine.stopAndClose}
+                    onClose={() => {
+                      if (musicEngine.activeMessageId) {
+                        handleCloseMusicMessage(musicEngine.activeMessageId);
+                      } else {
+                        musicEngine.stopAndClose();
+                      }
+                    }}
                   />
                 )}
               <Composer
@@ -3246,6 +3293,14 @@ export default function App() {
         musicSnapshot={musicEngine.stateRef.current}
         onExecuteMusicCommand={executeLiveToolCommand}
         onMusicCommandText={(text, source) => handleMusicCommandText(text, source)}
+      />
+
+      {/* Off-screen YouTube audio player host (never display:none or 0x0 so YouTube plays reliably while chat UI stays clean) */}
+      <div
+        ref={musicEngine.ytHostRef}
+        aria-hidden="true"
+        data-testid="youtube-audio-host"
+        className="pointer-events-none fixed -left-[9999px] -top-[9999px] h-[200px] w-[200px] opacity-[0.001]"
       />
 
       <OfflineIndicator language={settings.language} />

@@ -4,7 +4,8 @@ import {
   decodeHtmlEntities,
   filterEmbeddableTracks,
   isValidYouTubeVideoId,
-  resolvePlaylistQueries,
+  parseDurationTextToSec,
+  parseYouTubeHtmlTracks,
   searchEmbeddableYouTubeTracks,
   searchMusicTracks,
   YouTubeSearchError,
@@ -116,48 +117,92 @@ test('searchEmbeddableYouTubeTracks calls YouTube Data API and returns embeddabl
   assert.equal(result.tracks[0].channelTitle, 'Oka & Ortega');
 });
 
-test('resolvePlaylistQueries handles both standard and normalized Arabic playlist moods', () => {
-  const calmTa = resolvePlaylistQueries('هادئة');
-  const calmHa = resolvePlaylistQueries('هادئه');
-  assert.equal(calmTa.playlistTitleAr, 'قائمة أغاني هادئة');
-  assert.equal(calmHa.playlistTitleAr, 'قائمة أغاني هادئة');
-  assert.ok(calmHa.queries.length >= 3);
+test('parseDurationTextToSec and parseYouTubeHtmlTracks extract full YouTube songs cleanly', () => {
+  assert.equal(parseDurationTextToSec('4:20'), 260);
+  assert.equal(parseDurationTextToSec('1:02:05'), 3725);
+  assert.equal(parseDurationTextToSec('LIVE'), undefined);
 
-  const romantic = resolvePlaylistQueries('رومانسيه');
-  assert.equal(romantic.playlistTitleAr, 'قائمة أغاني رومانسية');
+  const sampleHtml = `<html><script>var ytInitialData = ${JSON.stringify({
+    contents: {
+      twoColumnSearchResultsRenderer: {
+        primaryContents: {
+          sectionListRenderer: {
+            contents: [
+              {
+                itemSectionRenderer: {
+                  contents: [
+                    {
+                      videoRenderer: {
+                        videoId: 'EgmXTmj62ic',
+                        title: { runs: [{ text: 'عمرو دياب - تملي معاك' }] },
+                        ownerText: { runs: [{ text: 'Amr Diab' }] },
+                        lengthText: { simpleText: '4:20' },
+                      },
+                    },
+                    {
+                      videoRenderer: {
+                        videoId: 'jt4n_lu_7Ck',
+                        title: { simpleText: 'Tamally Maak (Official)' },
+                        longBylineText: { runs: [{ text: 'Rotana' }] },
+                        lengthText: { simpleText: '4:37' },
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  })};</script></html>`;
 
-  const hits = resolvePlaylistQueries('أحدث');
-  assert.equal(hits.playlistTitleAr, 'أحدث الأغاني الرائجة');
+  const tracks = parseYouTubeHtmlTracks(sampleHtml, 5);
+  assert.equal(tracks.length, 2);
+  assert.equal(tracks[0].source, 'youtube');
+  assert.equal(tracks[0].youtubeVideoId, 'EgmXTmj62ic');
+  assert.equal(tracks[0].title, 'عمرو دياب - تملي معاك');
+  assert.equal(tracks[0].artist, 'Amr Diab');
+  assert.equal(tracks[0].durationSec, 260);
+  assert.equal(tracks[0].isPreview, false);
 });
 
-test('searchMusicTracks resolves playlist even when Audius fails and returns iTunes previews', async () => {
+test('searchMusicTracks searches YouTube with user exact query without static playlists or iTunes', async () => {
+  const requestedUrls: string[] = [];
   const fakeFetch = (async (url: string | URL) => {
     const str = String(url);
-    if (str.includes('discoveryprovider.audius.co')) {
-      throw new Error('Simulated timeout');
-    }
+    requestedUrls.push(str);
     return new Response(
-      JSON.stringify({
-        results: [
+      `<script>var ytInitialData = ${JSON.stringify({
+        contents: [
           {
-            trackId: 12345,
-            trackName: 'Tamly Maak',
-            artistName: 'Amr Diab',
-            previewUrl: 'https://audio-ssl.itunes.apple.com/preview.m4a',
+            videoRenderer: {
+              videoId: 'EgmXTmj62ic',
+              title: { runs: [{ text: 'تملي معاك - عمرو دياب' }] },
+              ownerText: { runs: [{ text: 'Amr Diab' }] },
+              lengthText: { simpleText: '4:20' },
+            },
           },
         ],
-      }),
-      { status: 200, headers: { 'Content-Type': 'application/json' } }
+      })};</script>`,
+      { status: 200, headers: { 'Content-Type': 'text/html' } }
     );
   }) as typeof fetch;
 
   const result = await searchMusicTracks({
-    query: 'هادئه',
+    query: 'تملي معاك عمرو دياب',
     language: 'ar',
+    apiKey: '',
     fetchImpl: fakeFetch,
   });
 
-  assert.equal(result.playlistTitle, 'قائمة أغاني هادئة');
-  assert.ok(result.tracks.length >= 1);
-  assert.equal(result.tracks[0].source, 'itunes');
+  assert.equal(requestedUrls.length, 1);
+  assert.ok(requestedUrls[0].startsWith('https://www.youtube.com/results?'));
+  assert.equal(new URL(requestedUrls[0]).searchParams.get('search_query'), 'تملي معاك عمرو دياب');
+  assert.equal(result.query, 'تملي معاك عمرو دياب');
+  assert.equal(result.playlistTitle, undefined);
+  assert.equal(result.tracks.length, 1);
+  assert.equal(result.tracks[0].source, 'youtube');
+  assert.equal(result.tracks[0].youtubeVideoId, 'EgmXTmj62ic');
+  assert.equal(result.tracks[0].isPreview, false);
 });

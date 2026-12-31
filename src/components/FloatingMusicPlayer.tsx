@@ -20,6 +20,7 @@ interface FloatingMusicPlayerProps {
   currentIndex: number;
   isPlaying: boolean;
   isLoading: boolean;
+  autoplayBlocked?: boolean;
   currentTimeSec: number;
   durationSec: number;
   volume: number;
@@ -44,6 +45,7 @@ export function FloatingMusicPlayer({
   currentIndex,
   isPlaying,
   isLoading,
+  autoplayBlocked = false,
   currentTimeSec,
   durationSec,
   volume,
@@ -177,6 +179,23 @@ export function FloatingMusicPlayer({
             </button>
           </div>
         </div>
+
+        {/* Prominent BIG Play Button when browser blocks autoplay */}
+        {autoplayBlocked && !isPlaying && (
+          <div className="border-t border-zinc-200/70 px-3 py-2 dark:border-zinc-800">
+            <button
+              type="button"
+              data-testid="floating-autoplay-big-btn"
+              onClick={onPlayPause}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-2.5 text-sm font-bold text-white shadow-md transition-transform hover:bg-sky-700 active:scale-[0.98]"
+            >
+              <Play className="h-5 w-5 fill-current" />
+              <span>
+                {language === 'ar' ? 'اضغط هنا لتشغيل الأغنية' : 'Tap Here to Play Song'}
+              </span>
+            </button>
+          </div>
+        )}
 
         {/* Expanded Controls Drawer (Seek + Prev/Next + Volume — zero images/video) */}
         {expanded && (

@@ -133,15 +133,13 @@ export function computeSpeechGesture(timeSec: number, openness: number): SpeechG
       headScale: 1,
     };
   }
-  const speechNodPx = Math.sin(timeSec * 8.2) * (clampedOpen * 3.8);
-  const handOffsetPx = Math.sin(timeSec * 4.4) * (clampedOpen * 5.2);
-  const handRotationRad = Math.sin(timeSec * 3.6) * (clampedOpen * 0.018);
-  const headScale = 1 + clampedOpen * 0.009;
+  const speechNodPx = Math.sin(timeSec * 6.5) * (clampedOpen * 2.0);
+  const headScale = 1 + clampedOpen * 0.004;
 
   return {
     speechNodPx,
-    handOffsetPx,
-    handRotationRad,
+    handOffsetPx: 0,
+    handRotationRad: 0,
     headScale,
   };
 }

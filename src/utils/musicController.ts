@@ -28,6 +28,7 @@ export interface MusicPlayerSnapshot {
   isMuted: boolean;
   playlistTitle?: string;
   error?: string | null;
+  hasSavedHistory?: boolean;
 }
 
 export interface ParseAlexaMusicOptions {
@@ -59,17 +60,18 @@ const INFO_GUARD_RE =
 const NON_MUSIC_TARGET_RE =
   /(?:الفيديو|فيديو|مقطع\s+فيديو|كليب\s+فيديو|دماغك|عقلك|فكر\s+بعمق|الكاميرا|الصوره|صوره|التطبيق|البرنامج|الكود|السيرفر|الميكروفون|المايك\b|الاستماع\b)/;
 
-// Explicit Stop/Close (closes player completely rather than just pausing)
+// Explicit Stop/Close (stops and closes player completely immediately)
 const STOP_CLOSE_ACTIVE_RE =
-  /^(?:اقفل\s+(?:الاغنيه|الاغاني|الموسيقي|المزيكا|المهرجان|المشغل|التشغيل|ده|دي)|اسكت\s+(?:الاغنيه|الموسيقي|المزيكا|المهرجان)|وقف\s+المشغل|انهي\s+(?:الاغنيه|الموسيقي|التشغيل)|اقفل\s+كل\s+حاجه|stop\s+playing|close\s+(?:the\s+)?(?:music|player)|turn\s+off\s+(?:the\s+)?music|shut\s+off\s+(?:the\s+)?music)$/;
+  /^(?:(?:وقف|اوقف|اقفل|اسكت|انهي|ستوب)\s+(?:الاغنيه|الاغاني|الموسيقي|المزيكا|المهرجان|المشغل|التشغيل|الصوت\s+الموسيقي|ده|دي)|اقفل\s+كل\s+حاجه|كفايه\s+(?:اغاني|موسيقي|مزيكا)|stop\s+(?:playing|music|the\s+music|song|the\s+song|track|the\s+track)|close\s+(?:the\s+)?(?:music|player)|turn\s+off\s+(?:the\s+)?music|shut\s+off\s+(?:the\s+)?music)$/;
 
-const STOP_CLOSE_SHORT_ACTIVE_RE = /^(?:اقفلها|اقفل|اسكت)$/;
+const STOP_CLOSE_SHORT_ACTIVE_RE =
+  /^(?:وقف|اوقف|وقفها|اقفلها|اقفل|اسكت|بس|كفايه|ستوب|stop|close)$/;
 
-// Pause (keeps current track & timestamp so user can resume)
+// Pause (explicit temporary pause — keeps player open so user can resume)
 const PAUSE_EXPLICIT_RE =
-  /^(?:وقف\s+(?:الاغنيه|الاغاني|الموسيقي|المزيكا|المهرجان|التشغيل|الصوت\s+الموسيقي)|اوقف\s+(?:الاغنيه|الموسيقي|المزيكا|التشغيل)|ايقاف\s+(?:مؤقت|الاغنيه|الموسيقي|التشغيل)|هات\s+ستوب|pause(?:\s+(?:the\s+)?(?:music|song|track|playback|it))?|stop\s+(?:the\s+)?(?:music|song|track))$/;
+  /^(?:ايقاف\s+(?:مؤقت|الاغنيه|الموسيقي|التشغيل)|وقف\s+(?:مؤقت|موقتا)|هات\s+ستوب|pause(?:\s+(?:the\s+)?(?:music|song|track|playback|it))?)$/;
 
-const PAUSE_SHORT_ACTIVE_RE = /^(?:وقف|اوقف|ايقاف|وقفها|بس|كفايه|ستوب|pause|stop)$/;
+const PAUSE_SHORT_ACTIVE_RE = /^(?:ايقاف|pause)$/;
 
 // Resume / Replay
 const RESUME_EXPLICIT_RE =
@@ -270,7 +272,7 @@ export function parseAlexaMusicCommand(
     return { type: 'none' };
   }
 
-  // 5. Playlist / mood requests
+  // 5. Playlist / mood requests — preserve user's exact query wording for YouTube
   const playlistMatch = normalized.match(PLAYLIST_REQUEST_RE);
   if (playlistMatch) {
     const rawMood = (
@@ -281,10 +283,19 @@ export function parseAlexaMusicCommand(
       ''
     ).trim();
     if (rawMood.length >= 2) {
+      const cleanedOrig = trimmed
+        .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+        .replace(/[.,،!؟?]+$/g, '')
+        .replace(
+          /^(?:(?:من\s+فضلك|لو\s+سمحت|بعد\s+[إا]ذنك)[،,\s]+)*(?:(?:يا\s+)?(?:[أا]حمد(?:\s+[أا]بو\s+النيل)?|[أا]بو\s+النيل)[،,\s]+)*(?:(?:شغ[ّل]?|هات|ابد[أا]|افتح|حط|اسمع)\s+(?:لي\s+|لنا\s+)?(?:قائمة|بلاي\s*ليست|بلايليست|ميكس|كولكشن|مجموعة)?\s*)/i,
+          ''
+        )
+        .trim();
+      const userQuery = cleanedOrig.length >= 2 ? cleanedOrig : rawMood;
       return {
         type: 'playlist',
-        playlistName: rawMood,
-        query: rawMood,
+        playlistName: userQuery,
+        query: userQuery,
       };
     }
   }

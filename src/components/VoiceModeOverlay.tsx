@@ -29,7 +29,6 @@ import {
   type VisemeId,
 } from '../utils/lipSync';
 import {
-  buildGeminiLiveAudioEndPayload,
   buildGeminiLiveAudioPayload,
   buildGeminiLiveSetupPayload,
   buildGeminiLiveTextTurnPayload,
@@ -184,8 +183,10 @@ export function VoiceModeOverlay({
   const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const turnEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // 15-second watchdog timer & HTTP fallback abort controller
+  // 15/45-second HTTP watchdog timer & 10-second Live WS no-response auto-reconnect timer
   const watchdogTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const liveNoResponseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const liveReconnectTriggerRef = useRef<((reason: string) => void) | null>(null);
   const httpAbortRef = useRef<AbortController | null>(null);
   const httpTurnBusyRef = useRef(false);
   const lastServerErrorRef = useRef<string | null>(null);
@@ -193,6 +194,8 @@ export function VoiceModeOverlay({
   // Client-side VAD & WAV fallback buffers
   const userSpeakingRef = useRef(false);
   const lastVoiceAtRef = useRef(0);
+  const liveSpeechDetectedRef = useRef(false);
+  const lastLiveVoiceAtRef = useRef(0);
   const fallbackPcmChunksRef = useRef<Float32Array[]>([]);
 
   // Turn transcripts accumulation
@@ -354,6 +357,13 @@ export function VoiceModeOverlay({
       // ignore
     }
   }, [ensurePlaybackGraph, sharedAudioElRef]);
+
+  const clearLiveNoResponseTimer = useCallback(() => {
+    if (liveNoResponseTimerRef.current) {
+      clearTimeout(liveNoResponseTimerRef.current);
+      liveNoResponseTimerRef.current = null;
+    }
+  }, []);
 
   const clearWatchdog = useCallback(() => {
     if (watchdogTimerRef.current) {
@@ -622,7 +632,7 @@ export function VoiceModeOverlay({
           const cmd = parseAlexaMusicCommand(data.userTranscript, {
             hasActiveTrack: Boolean(snap.currentTrack),
             isPlaying: snap.isPlaying,
-            hasLastPlayed: snap.tracks.length > 0,
+            hasLastPlayed: Boolean(snap.hasSavedHistory || snap.tracks.length > 0),
           });
           if (cmd.type !== 'none' && onExecuteMusicCommandRef.current) {
             const outcome = await onExecuteMusicCommandRef.current(cmd, { source: 'voice' });
@@ -926,6 +936,8 @@ export function VoiceModeOverlay({
   );
 
   const teardown = useCallback(() => {
+    clearLiveNoResponseTimer();
+    liveReconnectTriggerRef.current = null;
     if (wsConnectTimerRef.current) {
       clearTimeout(wsConnectTimerRef.current);
       wsConnectTimerRef.current = null;
@@ -993,8 +1005,10 @@ export function VoiceModeOverlay({
     musicCommandConsumedTurnRef.current = false;
     userSpeakingRef.current = false;
     lastVoiceAtRef.current = 0;
+    liveSpeechDetectedRef.current = false;
+    lastLiveVoiceAtRef.current = 0;
     fallbackPcmChunksRef.current = [];
-  }, [stopAllPlayback]);
+  }, [clearLiveNoResponseTimer, stopAllPlayback]);
 
   // Connect live session and microphone
   useEffect(() => {
@@ -1059,6 +1073,15 @@ export function VoiceModeOverlay({
       deviceId: getOrCreateDeviceId(),
     });
     activeWsUrlRef.current = wsUrl;
+
+    const armLiveNoResponseTimer = (_reasonLabel: string) => {
+      clearLiveNoResponseTimer();
+      liveNoResponseTimerRef.current = setTimeout(() => {
+        if (isCancelled || transportModeRef.current !== 'live-ws') return;
+        if (statusRef.current === 'speaking') return;
+        liveReconnectTriggerRef.current?.(_reasonLabel);
+      }, 10000);
+    };
 
     const connectWebSocketAttempt = async (attemptIndex: number) => {
       if (isCancelled) return;
@@ -1286,40 +1309,61 @@ export function VoiceModeOverlay({
           if (data.serverContent) {
             const content = data.serverContent;
 
-            // Spoken user transcript
+            // Spoken user transcript: keep status listening (NEVER lock in thinking), keep streaming mic to Gemini VAD
             if (content.inputTranscription?.text) {
               const text = content.inputTranscription.text;
               musicCommandConsumedTurnRef.current = false;
               currentUserTurnRef.current += text;
               setUserTranscript(currentUserTurnRef.current);
-              setStatus('thinking');
-              armWatchdog('input_transcript received');
+              if (statusRef.current === 'thinking') {
+                setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
+              }
+              armLiveNoResponseTimer('inputTranscription no-response');
 
               if (wsMusicDebounceTimerRef.current) {
                 clearTimeout(wsMusicDebounceTimerRef.current);
               }
               const candidateTranscript = currentUserTurnRef.current.trim();
               if (candidateTranscript && onMusicCommandTextRef.current) {
-                wsMusicDebounceTimerRef.current = setTimeout(async () => {
-                  if (isCancelled || musicCommandConsumedTurnRef.current) return;
-                  const latest = currentUserTurnRef.current.trim();
-                  if (!latest || !onMusicCommandTextRef.current) return;
-                  const handled = await onMusicCommandTextRef.current(latest, 'voice');
-                  if (handled) {
-                    musicCommandConsumedTurnRef.current = true;
-                    clearWatchdog();
-                    stopAllPlayback();
-                    currentAssistantTurnRef.current = '';
-                    setAssistantTranscript('');
-                    setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
-                    setLevel(0);
-                  }
-                }, 420);
+                const snap = musicSnapshotRef.current;
+                const immediateCmd = parseAlexaMusicCommand(candidateTranscript, {
+                  hasActiveTrack: Boolean(snap.currentTrack),
+                  isPlaying: snap.isPlaying,
+                  hasLastPlayed: Boolean(snap.hasSavedHistory || snap.tracks.length > 0),
+                });
+                const isImmediateControl =
+                  immediateCmd.type === 'stop' ||
+                  immediateCmd.type === 'pause' ||
+                  immediateCmd.type === 'next' ||
+                  immediateCmd.type === 'previous' ||
+                  immediateCmd.type === 'volume_up' ||
+                  immediateCmd.type === 'volume_down' ||
+                  immediateCmd.type === 'set_volume';
+
+                if (isImmediateControl) {
+                  wsMusicDebounceTimerRef.current = setTimeout(async () => {
+                    if (isCancelled || musicCommandConsumedTurnRef.current) return;
+                    const latest = currentUserTurnRef.current.trim();
+                    if (!latest || !onMusicCommandTextRef.current) return;
+                    const handled = await onMusicCommandTextRef.current(latest, 'voice');
+                    if (handled) {
+                      musicCommandConsumedTurnRef.current = true;
+                      clearLiveNoResponseTimer();
+                      clearWatchdog();
+                      stopAllPlayback();
+                      currentAssistantTurnRef.current = '';
+                      setAssistantTranscript('');
+                      setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
+                      setLevel(0);
+                    }
+                  }, 320);
+                }
               }
             }
 
             // Spoken assistant transcript
             if (content.outputTranscription?.text) {
+              clearLiveNoResponseTimer();
               if (!musicCommandConsumedTurnRef.current) {
                 clearWatchdog();
                 currentAssistantTurnRef.current += content.outputTranscription.text;
@@ -1330,6 +1374,7 @@ export function VoiceModeOverlay({
             // Spoken assistant audio chunks
             for (const part of content.modelTurn?.parts ?? []) {
               if (part.inlineData?.data) {
+                clearLiveNoResponseTimer();
                 if (!musicCommandConsumedTurnRef.current) {
                   clearWatchdog();
                   playLiveAudioChunk(part.inlineData.data);
@@ -1339,6 +1384,7 @@ export function VoiceModeOverlay({
 
             // Interrupted by barge-in or user stop
             if (content.interrupted) {
+              clearLiveNoResponseTimer();
               stopAllPlayback();
               currentAssistantTurnRef.current = '';
               setAssistantTranscript('');
@@ -1346,8 +1392,9 @@ export function VoiceModeOverlay({
               setLevel(0);
             }
 
-            // Turn complete
+            // Turn complete -> always return to listening cleanly once turn/audio finishes
             if (content.turnComplete) {
+              clearLiveNoResponseTimer();
               clearWatchdog();
               if (wsMusicDebounceTimerRef.current) {
                 clearTimeout(wsMusicDebounceTimerRef.current);
@@ -1363,6 +1410,8 @@ export function VoiceModeOverlay({
                   if (handled) {
                     stopAllPlayback();
                     setAssistantTranscript('');
+                    setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
+                    setLevel(0);
                   } else if (uText && aText) {
                     onSyncVoiceTurnRef.current(uText, aText);
                   }
@@ -1372,12 +1421,22 @@ export function VoiceModeOverlay({
               }
               currentUserTurnRef.current = '';
               currentAssistantTurnRef.current = '';
+
+              const hasAudioStillPlaying =
+                activeSourcesRef.current.length > 0 ||
+                (playbackCtxRef.current !== null &&
+                  nextPlayTimeRef.current > playbackCtxRef.current.currentTime + 0.08);
+              if (!hasAudioStillPlaying) {
+                setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
+                setLevel(0);
+              }
             }
             return;
           }
 
           // 3) Tool calls (Structured Alexa Music Control Suite)
           if (data.toolCall?.functionCalls) {
+            clearLiveNoResponseTimer();
             for (const call of data.toolCall.functionCalls) {
               const cmd = mapToolCallToAlexaCommand(
                 call.name,
@@ -1431,7 +1490,8 @@ export function VoiceModeOverlay({
                 cmd.type === 'playlist' ||
                 cmd.type === 'resume' ||
                 cmd.type === 'next' ||
-                cmd.type === 'previous';
+                cmd.type === 'previous' ||
+                cmd.type === 'stop';
 
               if (ok && startsAudio) {
                 musicCommandConsumedTurnRef.current = true;
@@ -1454,25 +1514,31 @@ export function VoiceModeOverlay({
             musicCommandConsumedTurnRef.current = false;
             currentUserTurnRef.current += text;
             setUserTranscript(currentUserTurnRef.current);
-            setStatus('thinking');
-            armWatchdog('input_transcript received');
+            if (statusRef.current === 'thinking') {
+              setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
+            }
+            armLiveNoResponseTimer('legacy input_transcript no-response');
           } else if (data.type === 'output_transcript') {
+            clearLiveNoResponseTimer();
             if (musicCommandConsumedTurnRef.current) return;
             clearWatchdog();
             const text = data.text || '';
             currentAssistantTurnRef.current += text;
             setAssistantTranscript(currentAssistantTurnRef.current);
           } else if (data.type === 'audio' && data.audio) {
+            clearLiveNoResponseTimer();
             if (musicCommandConsumedTurnRef.current) return;
             clearWatchdog();
             playLiveAudioChunk(data.audio);
           } else if (data.type === 'interrupted') {
+            clearLiveNoResponseTimer();
             stopAllPlayback();
             currentAssistantTurnRef.current = '';
             setAssistantTranscript('');
             setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
             setLevel(0);
           } else if (data.type === 'turn_complete') {
+            clearLiveNoResponseTimer();
             clearWatchdog();
             const uText = currentUserTurnRef.current.trim();
             const aText = currentAssistantTurnRef.current.trim();
@@ -1481,7 +1547,12 @@ export function VoiceModeOverlay({
             }
             currentUserTurnRef.current = '';
             currentAssistantTurnRef.current = '';
+            if (activeSourcesRef.current.length === 0) {
+              setStatus(effectiveMicMutedRef.current ? 'muted' : 'listening');
+              setLevel(0);
+            }
           } else if (data.type === 'error' || data.error) {
+            clearLiveNoResponseTimer();
             clearWatchdog();
             const detail = data.errorDetail || data.message || data.error?.message || 'Live server error';
             const serverCategory = (data.category as WsFailureCategory) || classifyServerErrorString(detail);
@@ -1501,6 +1572,7 @@ export function VoiceModeOverlay({
 
       ws.onerror = () => {
         if (isCancelled) return;
+        clearLiveNoResponseTimer();
         const detail =
           lastServerErrorRef.current ||
           (wsOpened
@@ -1521,16 +1593,18 @@ export function VoiceModeOverlay({
 
       ws.onclose = (ev) => {
         if (isCancelled) return;
+        clearLiveNoResponseTimer();
         const wasReady = wsReadyRef.current;
         wsReadyRef.current = false;
 
-        // Clean reconnect if an active Gemini Live session closed due to inactivity (1008)
-        if (wasReady && ev.code === 1008) {
+        // Auto-reconnect automatically whenever an active session drops unexpectedly
+        if (wasReady && ev.code !== 1000 && ev.code !== 1001) {
+          setStatus(effectiveMicMutedRef.current ? 'muted' : 'connecting');
           wsRetryTimerRef.current = setTimeout(() => {
             if (!isCancelled) {
               void connectWebSocketAttempt(0);
             }
-          }, 500);
+          }, 400);
           return;
         }
 
@@ -1561,6 +1635,43 @@ export function VoiceModeOverlay({
           });
         }
       };
+    };
+
+    liveReconnectTriggerRef.current = (_reason: string) => {
+      if (isCancelled) return;
+      clearLiveNoResponseTimer();
+      clearWatchdog();
+      if (wsConnectTimerRef.current) {
+        clearTimeout(wsConnectTimerRef.current);
+        wsConnectTimerRef.current = null;
+      }
+      if (wsRetryTimerRef.current) {
+        clearTimeout(wsRetryTimerRef.current);
+        wsRetryTimerRef.current = null;
+      }
+      if (wsRef.current) {
+        wsRef.current.onopen = null;
+        wsRef.current.onmessage = null;
+        wsRef.current.onerror = null;
+        wsRef.current.onclose = null;
+        try {
+          wsRef.current.close();
+        } catch {
+          // ignore
+        }
+        wsRef.current = null;
+      }
+      wsReadyRef.current = false;
+      currentUserTurnRef.current = '';
+      currentAssistantTurnRef.current = '';
+      liveSpeechDetectedRef.current = false;
+      setStatus(effectiveMicMutedRef.current ? 'muted' : 'connecting');
+      setLevel(0);
+      wsRetryTimerRef.current = setTimeout(() => {
+        if (!isCancelled) {
+          void connectWebSocketAttempt(0);
+        }
+      }, 350);
     };
 
     void connectWebSocketAttempt(0);
@@ -1652,6 +1763,7 @@ export function VoiceModeOverlay({
             httpTurnBusyRef.current
           ) {
             userSpeakingRef.current = false;
+            liveSpeechDetectedRef.current = false;
             fallbackPcmChunksRef.current = [];
             return;
           }
@@ -1662,57 +1774,59 @@ export function VoiceModeOverlay({
             wsRef.current &&
             wsRef.current.readyState === WebSocket.OPEN;
 
+          // Live WebSocket mode: continuously stream PCM (even silence) while listening so Gemini VAD handles turn detection cleanly
+          if (isWsOpen && wsRef.current) {
+            if (statusRef.current === 'listening') {
+              const resampled16k = resampleTo16k(inputData, micCtx.sampleRate);
+              const base64Pcm = float32ToInt16Base64(resampled16k);
+              if (base64Pcm) {
+                try {
+                  wsRef.current.send(JSON.stringify(buildGeminiLiveAudioPayload(base64Pcm)));
+                } catch {
+                  // onclose/onerror will trigger auto-reconnect
+                }
+              }
+
+              if (rms > SPEECH_RMS_THRESHOLD) {
+                liveSpeechDetectedRef.current = true;
+                lastLiveVoiceAtRef.current = now;
+              } else if (liveSpeechDetectedRef.current && now - lastLiveVoiceAtRef.current >= 700) {
+                liveSpeechDetectedRef.current = false;
+                armLiveNoResponseTimer('live-ws speech no-response 10s');
+              }
+            }
+            return;
+          }
+
+          // HTTP fallback mode: local RMS + silence detection -> WAV upload
           if (rms > SPEECH_RMS_THRESHOLD) {
             userSpeakingRef.current = true;
             lastVoiceAtRef.current = now;
             const resampled16k = resampleTo16k(inputData, micCtx.sampleRate);
-
-            if (isWsOpen && wsRef.current) {
-              const base64Pcm = float32ToInt16Base64(resampled16k);
-              if (base64Pcm) {
-                wsRef.current.send(JSON.stringify(buildGeminiLiveAudioPayload(base64Pcm)));
-              }
-            } else {
-              // Buffer resampled 16kHz audio for HTTP fallback submission
-              fallbackPcmChunksRef.current.push(new Float32Array(resampled16k));
-            }
+            fallbackPcmChunksRef.current.push(new Float32Array(resampled16k));
           } else if (userSpeakingRef.current) {
             if (now - lastVoiceAtRef.current < 450) {
               const resampled16k = resampleTo16k(inputData, micCtx.sampleRate);
-              if (isWsOpen && wsRef.current) {
-                const base64Pcm = float32ToInt16Base64(resampled16k);
-                if (base64Pcm) {
-                  wsRef.current.send(JSON.stringify(buildGeminiLiveAudioPayload(base64Pcm)));
-                }
-              } else {
-                fallbackPcmChunksRef.current.push(new Float32Array(resampled16k));
-              }
+              fallbackPcmChunksRef.current.push(new Float32Array(resampled16k));
             } else {
               userSpeakingRef.current = false;
-              if (isWsOpen && wsRef.current) {
-                setStatus('thinking');
-                armWatchdog('vad turn_end');
-                wsRef.current.send(JSON.stringify(buildGeminiLiveAudioEndPayload()));
-              } else {
-                // HTTP fallback turn! Never get stuck on "thinking" without sending
-                const chunks = fallbackPcmChunksRef.current;
-                fallbackPcmChunksRef.current = [];
-                const totalSamples = chunks.reduce((acc, c) => acc + c.length, 0);
-                let peakRms = 0;
-                let activeChunkCount = 0;
-                for (const chunk of chunks) {
-                  const r = calculateRms(chunk);
-                  if (r > peakRms) peakRms = r;
-                  if (r > SPEECH_RMS_THRESHOLD) {
-                    activeChunkCount += 1;
-                  }
+              const chunks = fallbackPcmChunksRef.current;
+              fallbackPcmChunksRef.current = [];
+              const totalSamples = chunks.reduce((acc, c) => acc + c.length, 0);
+              let peakRms = 0;
+              let activeChunkCount = 0;
+              for (const chunk of chunks) {
+                const r = calculateRms(chunk);
+                if (r > peakRms) peakRms = r;
+                if (r > SPEECH_RMS_THRESHOLD) {
+                  activeChunkCount += 1;
                 }
-                const activeSamples = activeChunkCount * 2048;
-                if (chunks.length >= 3 && totalSamples >= 9600 && peakRms >= 0.035 && activeSamples >= 4000) {
-                  const wavBase64 = encodeFloat32ChunksAsWavBase64(chunks, 16000);
-                  if (wavBase64) {
-                    submitHttpVoiceTurn({ audioBase64: wavBase64, mimeType: 'audio/wav' });
-                  }
+              }
+              const activeSamples = activeChunkCount * 2048;
+              if (chunks.length >= 3 && totalSamples >= 9600 && peakRms >= 0.035 && activeSamples >= 4000) {
+                const wavBase64 = encodeFloat32ChunksAsWavBase64(chunks, 16000);
+                if (wavBase64) {
+                  submitHttpVoiceTurn({ audioBase64: wavBase64, mimeType: 'audio/wav' });
                 }
               }
             }
@@ -1762,6 +1876,7 @@ export function VoiceModeOverlay({
   }, [
     activateHttpFallback,
     armWatchdog,
+    clearLiveNoResponseTimer,
     clearWatchdog,
     customInstruction,
     isActive,
@@ -1775,6 +1890,7 @@ export function VoiceModeOverlay({
     teardown,
     unlockAudioContexts,
     voice,
+    voiceProfile,
   ]);
 
   // Handle typing inside voice mode
@@ -1795,7 +1911,7 @@ export function VoiceModeOverlay({
     const typedCmd = parseAlexaMusicCommand(text, {
       hasActiveTrack: Boolean(snap.currentTrack),
       isPlaying: snap.isPlaying,
-      hasLastPlayed: snap.tracks.length > 0,
+      hasLastPlayed: Boolean(snap.hasSavedHistory || snap.tracks.length > 0),
     });
     if (typedCmd.type !== 'none' && onExecuteMusicCommandRef.current) {
       const outcome = await onExecuteMusicCommandRef.current(typedCmd, { source: 'typed' });
@@ -1822,8 +1938,12 @@ export function VoiceModeOverlay({
       wsRef.current &&
       wsRef.current.readyState === WebSocket.OPEN
     ) {
-      setStatus('thinking');
-      armWatchdog('handleTypedSubmit');
+      clearLiveNoResponseTimer();
+      liveNoResponseTimerRef.current = setTimeout(() => {
+        if (transportModeRef.current === 'live-ws' && statusRef.current !== 'speaking') {
+          liveReconnectTriggerRef.current?.('typed-turn no-response 10s');
+        }
+      }, 10000);
       wsRef.current.send(JSON.stringify(buildGeminiLiveTextTurnPayload(text)));
     } else {
       // Automatic HTTP fallback (generateContent + TTS)

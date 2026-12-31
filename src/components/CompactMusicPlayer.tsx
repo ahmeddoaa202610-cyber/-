@@ -246,18 +246,24 @@ export function CompactMusicPlayer({
         </div>
       </div>
 
-      {/* Honest Feedback Notices (Browser Autoplay Block or Playback Error) */}
+      {/* Prominent BIG Play Button when browser blocks autoplay */}
       {isActiveMessage && autoplayBlocked && !displayPlaying && (
-        <p className="mt-1.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
-          {language === 'ar'
-            ? 'المتصفح منع التشغيل التلقائي — اضغط زر التشغيل.'
-            : 'Browser blocked autoplay — press Play.'}
-        </p>
+        <button
+          type="button"
+          data-testid="music-autoplay-big-btn"
+          onClick={onPlayPause}
+          className="mt-2.5 flex w-full items-center justify-center gap-2.5 rounded-xl bg-sky-600 px-4 py-3 text-sm font-bold text-white shadow-md transition-transform hover:bg-sky-700 active:scale-[0.98]"
+        >
+          <Play className="h-5 w-5 fill-current" />
+          <span>
+            {language === 'ar' ? 'اضغط هنا لتشغيل الأغنية' : 'Tap Here to Play Song'}
+          </span>
+        </button>
       )}
       {isActiveMessage && error && (
         <p className="mt-1.5 text-[11px] font-medium text-red-600 dark:text-red-400">{error}</p>
       )}
-      {track?.externalUrl && !track.audioUrl && (
+      {track?.externalUrl && !track.audioUrl && !track.youtubeVideoId && (
         <a
           href={track.externalUrl}
           target="_blank"

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import {
   ArrowUp,
+  AudioLines,
   Brain,
   Camera,
   FileText,
@@ -13,7 +14,6 @@ import {
   Radio,
   Sparkles,
   Square,
-  Video,
   Wand2,
   X,
 } from 'lucide-react';
@@ -561,7 +561,7 @@ export function Composer({
           </button>
         ) : null}
 
-        {/* White circular Face-to-Face Live Video/Voice Mode button inside capsule */}
+        {/* White circular Live Voice Mode button inside capsule */}
         <button
           type="button"
           onClick={onOpenVoiceMode}
@@ -569,7 +569,7 @@ export function Composer({
           title={strings.voiceChatMode}
           className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-900 shadow-sm transition-colors hover:bg-zinc-100 active:scale-95"
         >
-          <Video className="h-[18px] w-[18px]" />
+          <AudioLines className="h-[18px] w-[18px]" />
         </button>
       </div>
     </div>
