@@ -33,6 +33,7 @@ import {
   takeNextStreamSlice,
 } from './utils/chatLogic';
 import {
+  formatServerErrorWithStatus,
   uploadAudioForAnalysis,
   validateAudioAnalysisFile,
   type AudioUploadPreparedResult,
@@ -1739,10 +1740,13 @@ export default function App() {
         };
 
         if (!res.ok || !data?.text) {
-          const errMsg =
+          const baseErrMsg =
             typeof data?.error === 'string' && data.error.trim()
               ? data.error
               : strings.busyRetryMessage;
+          const errMsg = !res.ok
+            ? formatServerErrorWithStatus(baseErrMsg, res.status)
+            : baseErrMsg;
           throw new Error(errMsg);
         }
 

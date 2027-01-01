@@ -1,7 +1,7 @@
 import { Mp3Encoder } from '@breezystack/lamejs';
-import type { Language } from '../types';
-import { getFullServerUrl } from './apiConfig';
-import { getDeviceHeaders } from './deviceId';
+import type { Language } from '../types.ts';
+import { getFullServerUrl } from './apiConfig.ts';
+import { getDeviceHeaders } from './deviceId.ts';
 
 export const AUDIO_ANALYSIS_MAX_BYTES = 20 * 1024 * 1024; // 20 MB
 export const VERCEL_SAFE_AUDIO_BINARY_BYTES = 2_900_000; // < 3 MB binary (~3.9 MB base64 JSON payload < Vercel 4.5 MB limit)
@@ -442,6 +442,18 @@ function putFileWithProgressXhr(
   });
 }
 
+export function formatServerErrorWithStatus(message: string, status?: number): string {
+  const clean = message.trim();
+  if (typeof status !== 'number' || !Number.isFinite(status) || status < 400) {
+    return clean;
+  }
+  const statusTag = `(HTTP ${status})`;
+  if (clean.includes(statusTag) || clean.includes(`(${status})`)) {
+    return clean;
+  }
+  return clean ? `${clean} ${statusTag}` : statusTag;
+}
+
 export async function uploadAudioForAnalysis({
   file,
   language = 'ar',
@@ -487,17 +499,23 @@ export async function uploadAudioForAnalysis({
   if (!sessionRes.ok) {
     if (sessionRes.status === 403 || sessionData?.code === 'DEVICE_BLOCKED' || sessionData?.code === 'FEATURE_DISABLED') {
       throw new PolicyUploadError(
-        sessionData.error ||
-          (isAr ? 'ميزة تحليل الصوت غير متاحة حالياً.' : 'Audio analysis is disabled.'),
+        formatServerErrorWithStatus(
+          sessionData.error ||
+            (isAr ? 'ميزة تحليل الصوت غير متاحة حالياً.' : 'Audio analysis is disabled.'),
+          sessionRes.status
+        ),
         sessionRes.status,
         sessionData.code || 'FEATURE_DISABLED'
       );
     }
     throw new Error(
-      sessionData.error ||
-        (isAr
-          ? 'تعذّر بدء جلسة رفع الملف الصوتي. حاول مرة أخرى.'
-          : 'Failed to start audio upload session.')
+      formatServerErrorWithStatus(
+        sessionData.error ||
+          (isAr
+            ? 'تعذّر بدء جلسة رفع الملف الصوتي. حاول مرة أخرى.'
+            : 'Failed to start audio upload session.'),
+        sessionRes.status
+      )
     );
   }
 

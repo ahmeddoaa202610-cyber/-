@@ -6,9 +6,11 @@ import {
   computeMonoResampleAndBitratePlan,
   downmixToMonoFloat32,
   encodeMonoFloat32ToMp3,
+  formatServerErrorWithStatus,
   isSupportedAudioFile,
   resampleMonoLinear,
   resolveAudioMimeType,
+  uploadAudioForAnalysis,
   validateAudioAnalysisFile,
 } from './audioAnalysis';
 import { parseMarkdownBlocks } from './markdown';
@@ -146,4 +148,33 @@ test('parseMarkdownBlocks preserves starting numbers on interrupted ordered list
   assert.equal(olBlocks[0].start, undefined);
   assert.equal(olBlocks[1].start, 2);
   assert.equal(olBlocks[2].start, 8);
+});
+
+test('formatServerErrorWithStatus appends HTTP status code without duplicating it and uploadAudioForAnalysis shows status on failure', async () => {
+  assert.equal(
+    formatServerErrorWithStatus('تعذّر بدء جلسة رفع الملف الصوتي. حاول مرة أخرى.', 500),
+    'تعذّر بدء جلسة رفع الملف الصوتي. حاول مرة أخرى. (HTTP 500)'
+  );
+  assert.equal(
+    formatServerErrorWithStatus('خطأ في السيرفر (HTTP 502)', 502),
+    'خطأ في السيرفر (HTTP 502)'
+  );
+  assert.equal(formatServerErrorWithStatus('مكتمل', 200), 'مكتمل');
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ error: 'تعذّر بدء جلسة رفع الملف الصوتي.' }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' },
+    })) as typeof fetch;
+
+  try {
+    const fakeFile = new File([new Uint8Array(1024)], 'sample.mp3', { type: 'audio/mpeg' });
+    await assert.rejects(
+      () => uploadAudioForAnalysis({ file: fakeFile, language: 'ar' }),
+      (err: Error) => err.message.includes('تعذّر بدء جلسة رفع الملف الصوتي.') && err.message.includes('500')
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
