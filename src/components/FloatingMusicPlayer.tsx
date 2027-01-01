@@ -68,7 +68,7 @@ export function FloatingMusicPlayer({
     effectiveDuration > 0
       ? Math.max(0, Math.min(100, (currentTimeSec / effectiveDuration) * 100))
       : 0;
-  const hasPrev = tracksCount > 1 && currentIndex > 0;
+  const hasPrev = (tracksCount > 1 && currentIndex > 0) || (tracksCount > 0 && currentTimeSec > 3);
   const hasNext = tracksCount > 1 && currentIndex < tracksCount - 1;
   const effectiveVolume = isMuted ? 0 : volume;
 
@@ -87,9 +87,9 @@ export function FloatingMusicPlayer({
           />
         </div>
 
-        {/* Main Compact Bar */}
-        <div className="flex items-center justify-between gap-2 px-3 py-1.5">
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        {/* Main Compact Bar: Play/Pause + Track Info + Previous + Next + Expand + Close */}
+        <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 sm:gap-2 sm:px-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             <button
               type="button"
               data-testid="floating-music-play-btn"
@@ -103,7 +103,16 @@ export function FloatingMusicPlayer({
                     ? 'تشغيل'
                     : 'Play'
               }
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white shadow-xs transition-transform hover:scale-[1.03] active:scale-95 dark:bg-white dark:text-zinc-900"
+              title={
+                isPlaying
+                  ? language === 'ar'
+                    ? 'إيقاف مؤقت'
+                    : 'Pause'
+                  : language === 'ar'
+                    ? 'تشغيل'
+                    : 'Play'
+              }
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white shadow-xs transition-transform hover:scale-[1.03] active:scale-95 dark:bg-white dark:text-zinc-900"
             >
               {isLoading ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -136,19 +145,30 @@ export function FloatingMusicPlayer({
             </button>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
-            {tracksCount > 1 && (
-              <button
-                type="button"
-                data-testid="floating-music-next-btn"
-                onClick={onNext}
-                disabled={!hasNext}
-                aria-label={language === 'ar' ? 'الأغنية التالية' : 'Next song'}
-                className="flex h-9 w-9 items-center justify-center rounded-full text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-35 dark:text-zinc-200 dark:hover:bg-zinc-800"
-              >
-                <SkipForward className="h-4 w-4" />
-              </button>
-            )}
+          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+            <button
+              type="button"
+              data-testid="floating-music-prev-btn"
+              onClick={onPrevious}
+              disabled={!hasPrev}
+              aria-label={language === 'ar' ? 'الأغنية السابقة' : 'Previous song'}
+              title={language === 'ar' ? 'السابق' : 'Previous'}
+              className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-35 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <SkipBack className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              data-testid="floating-music-next-btn"
+              onClick={onNext}
+              disabled={!hasNext}
+              aria-label={language === 'ar' ? 'الأغنية التالية' : 'Next song'}
+              title={language === 'ar' ? 'التالي' : 'Next'}
+              className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-35 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <SkipForward className="h-4 w-4" />
+            </button>
 
             <button
               type="button"
@@ -163,7 +183,7 @@ export function FloatingMusicPlayer({
                     ? 'توسيع المشغل'
                     : 'Expand player'
               }
-              className="flex h-9 w-9 items-center justify-center rounded-full text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
               {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
             </button>
@@ -172,8 +192,9 @@ export function FloatingMusicPlayer({
               type="button"
               data-testid="floating-music-close-btn"
               onClick={onClose}
-              aria-label={language === 'ar' ? 'إغلاق المشغل العائم' : 'Close floating player'}
-              className="flex h-9 w-9 items-center justify-center rounded-full text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              aria-label={language === 'ar' ? 'قفل المشغل' : 'Close music player'}
+              title={language === 'ar' ? 'قفل' : 'Close'}
+              className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
               <X className="h-4 w-4" />
             </button>

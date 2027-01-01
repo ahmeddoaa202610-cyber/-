@@ -128,4 +128,7 @@ test('parseMusicCommand ignores non-music commands, informational lyrics queries
   assert.deepEqual(parseMusicCommand('شغل دماغك معايا شوية'), { type: 'none' });
   assert.deepEqual(parseMusicCommand('play chess with me'), { type: 'none' });
   assert.deepEqual(parseMusicCommand('كيف حالك اليوم؟'), { type: 'none' });
+  assert.deepEqual(parseMusicCommand('أغنية تملي معاك بتاعت مين؟'), { type: 'none' });
+  assert.deepEqual(parseMusicCommand('موسيقى هادئة بتساعد على النوم؟'), { type: 'none' });
+  assert.deepEqual(parseMusicCommand('هل أغاني أم كلثوم حلوة؟'), { type: 'none' });
 });

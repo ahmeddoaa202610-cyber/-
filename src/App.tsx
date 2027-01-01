@@ -68,8 +68,11 @@ import {
 } from './utils/imageIntent';
 import { parseVideoCommand } from './utils/videoIntent';
 import {
+  DEFAULT_DUCK_VOLUME,
   buildMusicContextForGemini,
+  computeDuckVolume,
   parseAlexaMusicCommand,
+  resolveVolumeCommandBase,
   type AlexaMusicCommand,
 } from './utils/musicController';
 import {
@@ -111,6 +114,8 @@ interface SpeechRecognitionLike {
   lang: string;
   interimResults: boolean;
   continuous: boolean;
+  onspeechstart?: (() => void) | null;
+  onspeechend?: (() => void) | null;
   onresult: ((e: SpeechRecognitionEventLike) => void) | null;
   onerror: ((e: { error?: string }) => void) | null;
   onend: (() => void) | null;
@@ -208,12 +213,14 @@ export default function App() {
 
   // Voice & Speech state
   const [isRecording, setIsRecording] = useState(false);
+  const [isTranscribingMic, setIsTranscribingMic] = useState(false);
+  const [voiceOverlayDucking, setVoiceOverlayDucking] = useState(false);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const [speechStatus, setSpeechStatus] = useState<SpeechStatus>('idle');
   const [speechCurrentTimeSec, setSpeechCurrentTimeSec] = useState(0);
   const [speechDurationSec, setSpeechDurationSec] = useState(0);
 
-  // Unified Compact + Floating Music Engine (shared across Chat & Voice Mode)
+  // Unified Floating Mini Music Engine (shared across Chat & Voice Mode)
   const musicEngine = useMusicEngine(settings.language);
   const musicEngineRef = useRef(musicEngine);
   musicEngineRef.current = musicEngine;
@@ -222,7 +229,18 @@ export default function App() {
   const [handsFreeActive, setHandsFreeActive] = useState(false);
   const [handsFreeInterim, setHandsFreeInterim] = useState('');
   const [handsFreeProcessing, setHandsFreeProcessing] = useState(false);
+  const [handsFreeMicSpeaking, setHandsFreeMicSpeaking] = useState(false);
+  const [handsFreeStartupDuck, setHandsFreeStartupDuck] = useState(false);
+  const [handsFreeRestartTick, setHandsFreeRestartTick] = useState(0);
   const [handsFreeError, setHandsFreeError] = useState(false);
+
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const ttsAbortControllerRef = useRef<AbortController | null>(null);
@@ -230,12 +248,17 @@ export default function App() {
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const previewGenIdRef = useRef(0);
   const speechProgressTimerRef = useRef<number | null>(null);
+  const browserSpeechTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const speechGenerationIdRef = useRef(0);
   const lastSpeechEndedAtRef = useRef(0);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const handsFreeRecRef = useRef<SpeechRecognitionLike | null>(null);
   const handsFreeRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handsFreeStartupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handsFreeProcessingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const preDuckVolumeRef = useRef<number | null>(null);
+  const duckRestoreTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shouldDuckMusicRef = useRef(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordingStreamRef = useRef<MediaStream | null>(null);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
@@ -683,6 +706,10 @@ export default function App() {
     ttsAbortControllerRef.current?.abort();
     ttsAbortControllerRef.current = null;
     clearSpeechProgressTimer();
+    if (browserSpeechTimeoutRef.current) {
+      clearTimeout(browserSpeechTimeoutRef.current);
+      browserSpeechTimeoutRef.current = null;
+    }
 
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -784,6 +811,10 @@ export default function App() {
         startSpeechProgressTimer(genId, estimatedSec);
       };
       utterance.onend = () => {
+        if (browserSpeechTimeoutRef.current) {
+          clearTimeout(browserSpeechTimeoutRef.current);
+          browserSpeechTimeoutRef.current = null;
+        }
         if (speechGenerationIdRef.current !== genId) return;
         lastSpeechEndedAtRef.current = Date.now();
         clearSpeechProgressTimer();
@@ -793,6 +824,10 @@ export default function App() {
         setSpeechDurationSec(0);
       };
       utterance.onerror = () => {
+        if (browserSpeechTimeoutRef.current) {
+          clearTimeout(browserSpeechTimeoutRef.current);
+          browserSpeechTimeoutRef.current = null;
+        }
         if (speechGenerationIdRef.current !== genId) return;
         lastSpeechEndedAtRef.current = Date.now();
         clearSpeechProgressTimer();
@@ -801,6 +836,20 @@ export default function App() {
         setSpeechCurrentTimeSec(0);
         setSpeechDurationSec(0);
       };
+
+      if (browserSpeechTimeoutRef.current) {
+        clearTimeout(browserSpeechTimeoutRef.current);
+      }
+      browserSpeechTimeoutRef.current = setTimeout(() => {
+        browserSpeechTimeoutRef.current = null;
+        if (speechGenerationIdRef.current !== genId) return;
+        lastSpeechEndedAtRef.current = Date.now();
+        clearSpeechProgressTimer();
+        setSpeakingMessageId(null);
+        setSpeechStatus('idle');
+        setSpeechCurrentTimeSec(0);
+        setSpeechDurationSec(0);
+      }, Math.max(6000, (estimatedSec + 4) * 1000));
 
       setSpeakingMessageId(messageId);
       setSpeechStatus('playing');
@@ -1030,6 +1079,7 @@ export default function App() {
           const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
           if (durationMs < 600 || blob.size < 3000) return;
 
+          setIsTranscribingMic(true);
           try {
             const dataUrl = await new Promise<string>((resolve, reject) => {
               const reader = new FileReader();
@@ -1069,6 +1119,10 @@ export default function App() {
                 ? 'تعذّر إرسال التسجيل الصوتي لتحويله إلى نص.'
                 : 'Failed to transcribe recorded audio.'
             );
+          } finally {
+            if (isMountedRef.current) {
+              setIsTranscribingMic(false);
+            }
           }
         };
 
@@ -1964,10 +2018,11 @@ export default function App() {
         const placeholder: ChatMessage = {
           id: assistantMsgId,
           role: 'assistant',
-          type: 'music',
-          content: cmd.query,
-          musicQuery: cmd.query,
-          musicPlaylistTitle: cmd.type === 'playlist' ? cmd.playlistName : undefined,
+          type: 'text',
+          content:
+            settings.language === 'ar'
+              ? `جاري تشغيل "${cmd.query}"...`
+              : `Playing "${cmd.query}"...`,
           createdAt: Date.now(),
           isStreaming: true,
         };
@@ -1987,25 +2042,17 @@ export default function App() {
                   ...c,
                   messages: c.messages.map((m) =>
                     m.id === assistantMsgId
-                      ? outcome.ok && outcome.tracks && outcome.tracks.length > 0
-                        ? {
-                            ...m,
-                            type: 'music',
-                            isStreaming: false,
-                            musicTracks: outcome.tracks,
-                            musicPlaylistTitle:
-                              outcome.playlistTitle ||
-                              (cmd.type === 'playlist' ? cmd.playlistName : undefined),
-                            content: replyText,
-                          }
-                        : {
-                            ...m,
-                            type: 'text',
-                            isStreaming: false,
-                            error: true,
-                            errorDetail: replyText,
-                            content: replyText,
-                          }
+                      ? {
+                          ...m,
+                          type: 'text',
+                          isStreaming: false,
+                          error: !(outcome.ok && outcome.tracks && outcome.tracks.length > 0),
+                          errorDetail:
+                            !(outcome.ok && outcome.tracks && outcome.tracks.length > 0)
+                              ? replyText
+                              : undefined,
+                          content: replyText,
+                        }
                       : m
                   ),
                 }
@@ -2024,16 +2071,34 @@ export default function App() {
         return outcome;
       }
 
-      if (cmd.type === 'volume_up' || cmd.type === 'volume_down' || cmd.type === 'set_volume') {
+      const isVolumeCmd =
+        cmd.type === 'volume_up' || cmd.type === 'volume_down' || cmd.type === 'set_volume';
+      const snap = musicEngineRef.current.stateRef.current;
+      const baseVolume =
+        cmd.type === 'volume_up' || cmd.type === 'volume_down'
+          ? resolveVolumeCommandBase(snap.volume, preDuckVolumeRef.current)
+          : undefined;
+      if (isVolumeCmd) {
         preDuckVolumeRef.current = null;
       }
 
       const prevActiveMusicMsgId = musicEngineRef.current.activeMessageId;
       const outcome = await musicEngine.executeAlexaCommand(cmd, {
         skipDedup: options?.skipDedup,
+        baseVolume,
       });
 
+      if (isVolumeCmd && shouldDuckMusicRef.current && outcome.ok) {
+        if (!outcome.state.isMuted && outcome.state.volume > DEFAULT_DUCK_VOLUME) {
+          preDuckVolumeRef.current = outcome.state.volume;
+          musicEngineRef.current.setVolume(DEFAULT_DUCK_VOLUME, false);
+        } else {
+          preDuckVolumeRef.current = null;
+        }
+      }
+
       if (cmd.type === 'stop') {
+        preDuckVolumeRef.current = null;
         const closedText =
           settings.language === 'ar' ? 'تم إغلاق مشغل الموسيقى.' : 'Music player closed.';
         setConversations((prev) =>
@@ -2351,33 +2416,9 @@ export default function App() {
     setIsRecording(false);
   }, []);
 
-  const handleToggleMusicMessage = useCallback(
-    (msg: ChatMessage) => {
-      stopSpeech();
-      if (musicEngine.activeMessageId === msg.id) {
-        musicEngine.togglePlayPause();
-        return;
-      }
-      if (msg.musicTracks && msg.musicTracks.length > 0) {
-        musicEngine.playQueue(msg.musicTracks, {
-          messageId: msg.id,
-          playlistTitle: msg.musicPlaylistTitle,
-          startIndex: 0,
-        });
-        return;
-      }
-      if (msg.musicQuery) {
-        void musicEngine.executeAlexaCommand(
-          { type: 'play', query: msg.musicQuery },
-          { messageId: msg.id, skipDedup: true }
-        );
-      }
-    },
-    [musicEngine, stopSpeech]
-  );
-
   const handleCloseMusicMessage = useCallback(
     (messageId: string) => {
+      preDuckVolumeRef.current = null;
       if (musicEngine.activeMessageId === messageId) {
         musicEngine.stopAndClose();
       }
@@ -2385,7 +2426,7 @@ export default function App() {
         prev.map((c) => ({
           ...c,
           messages: c.messages.map((m) =>
-            m.id === messageId
+            m.id === messageId && m.type === 'music'
               ? {
                   ...m,
                   type: 'text',
@@ -2539,14 +2580,31 @@ export default function App() {
           skipDedup: options?.skipDedup,
         });
       }
-      if (cmd.type === 'volume_up' || cmd.type === 'volume_down' || cmd.type === 'set_volume') {
+      const isVolumeCmd =
+        cmd.type === 'volume_up' || cmd.type === 'volume_down' || cmd.type === 'set_volume';
+      const snap = musicEngineRef.current.stateRef.current;
+      const baseVolume =
+        cmd.type === 'volume_up' || cmd.type === 'volume_down'
+          ? resolveVolumeCommandBase(snap.volume, preDuckVolumeRef.current)
+          : undefined;
+      if (isVolumeCmd) {
         preDuckVolumeRef.current = null;
       }
       const prevActiveMusicMsgId = musicEngineRef.current.activeMessageId;
       const outcome = await musicEngineRef.current.executeAlexaCommand(cmd, {
         skipDedup: options?.skipDedup,
+        baseVolume,
       });
+      if (isVolumeCmd && shouldDuckMusicRef.current && outcome.ok) {
+        if (!outcome.state.isMuted && outcome.state.volume > DEFAULT_DUCK_VOLUME) {
+          preDuckVolumeRef.current = outcome.state.volume;
+          musicEngineRef.current.setVolume(DEFAULT_DUCK_VOLUME, false);
+        } else {
+          preDuckVolumeRef.current = null;
+        }
+      }
       if (cmd.type === 'stop') {
+        preDuckVolumeRef.current = null;
         const closedText =
           settings.language === 'ar' ? 'تم إغلاق مشغل الموسيقى.' : 'Music player closed.';
         setConversations((prev) =>
@@ -2635,17 +2693,24 @@ export default function App() {
     if (handsFreeActive) {
       setHandsFreeActive(false);
       setHandsFreeInterim('');
+      setHandsFreeProcessing(false);
+      setHandsFreeMicSpeaking(false);
+      setHandsFreeStartupDuck(false);
       setHandsFreeError(false);
+      if (handsFreeStartupTimerRef.current) {
+        clearTimeout(handsFreeStartupTimerRef.current);
+        handsFreeStartupTimerRef.current = null;
+      }
+      if (handsFreeProcessingTimerRef.current) {
+        clearTimeout(handsFreeProcessingTimerRef.current);
+        handsFreeProcessingTimerRef.current = null;
+      }
       if (handsFreeRetryTimerRef.current) {
         clearTimeout(handsFreeRetryTimerRef.current);
         handsFreeRetryTimerRef.current = null;
       }
       handsFreeRecRef.current?.stop();
       handsFreeRecRef.current = null;
-      if (preDuckVolumeRef.current !== null) {
-        musicEngineRef.current.setVolume(preDuckVolumeRef.current, false);
-        preDuckVolumeRef.current = null;
-      }
       return;
     }
 
@@ -2664,12 +2729,19 @@ export default function App() {
     setNotice(null);
     setHandsFreeError(false);
     setHandsFreeInterim('');
+    setHandsFreeProcessing(false);
+    setHandsFreeMicSpeaking(false);
 
-    const snap = musicEngineRef.current.stateRef.current;
-    if (snap.isPlaying && !snap.isMuted && snap.volume > 30) {
-      preDuckVolumeRef.current = snap.volume;
-      musicEngineRef.current.setVolume(25, false);
+    if (handsFreeStartupTimerRef.current) {
+      clearTimeout(handsFreeStartupTimerRef.current);
     }
+    setHandsFreeStartupDuck(true);
+    handsFreeStartupTimerRef.current = setTimeout(() => {
+      handsFreeStartupTimerRef.current = null;
+      if (isMountedRef.current) {
+        setHandsFreeStartupDuck(false);
+      }
+    }, 4500);
 
     setHandsFreeActive(true);
   }, [
@@ -2711,7 +2783,9 @@ export default function App() {
           480 - (Date.now() - lastSpeechEndedAtRef.current)
         );
         handsFreeRetryTimerRef.current = setTimeout(() => {
-          setHandsFreeInterim((v) => v);
+          if (isMountedRef.current) {
+            setHandsFreeRestartTick((n) => n + 1);
+          }
         }, waitMs);
       }
       return () => {
@@ -2739,6 +2813,21 @@ export default function App() {
     rec.continuous = true;
     rec.interimResults = true;
 
+    rec.onspeechstart = () => {
+      if (cancelled) return;
+      if (handsFreeStartupTimerRef.current) {
+        clearTimeout(handsFreeStartupTimerRef.current);
+        handsFreeStartupTimerRef.current = null;
+      }
+      setHandsFreeStartupDuck(false);
+      setHandsFreeMicSpeaking(true);
+    };
+
+    rec.onspeechend = () => {
+      if (cancelled) return;
+      setHandsFreeMicSpeaking(false);
+    };
+
     rec.onresult = (event) => {
       if (cancelled) return;
       const isCurrentlyGated = shouldGateHandsFreeMic({
@@ -2760,26 +2849,53 @@ export default function App() {
           interim += chunk;
         }
       }
-      setHandsFreeInterim(interim.trim());
+      const trimmedInterim = interim.trim();
+      setHandsFreeInterim(trimmedInterim);
+      if (trimmedInterim) {
+        if (handsFreeStartupTimerRef.current) {
+          clearTimeout(handsFreeStartupTimerRef.current);
+          handsFreeStartupTimerRef.current = null;
+        }
+        setHandsFreeStartupDuck(false);
+        setHandsFreeMicSpeaking(true);
+      }
 
       const cleanedFinal = finalChunk.trim();
       if (!cleanedFinal) return;
 
       setHandsFreeInterim('');
+      setHandsFreeMicSpeaking(false);
+      setHandsFreeStartupDuck(false);
+      if (handsFreeStartupTimerRef.current) {
+        clearTimeout(handsFreeStartupTimerRef.current);
+        handsFreeStartupTimerRef.current = null;
+      }
+
       if (isStopHandsFreePhrase(cleanedFinal)) {
         setHandsFreeActive(false);
-        if (preDuckVolumeRef.current !== null) {
-          musicEngineRef.current.setVolume(preDuckVolumeRef.current, false);
-          preDuckVolumeRef.current = null;
-        }
+        setHandsFreeProcessing(false);
         return;
       }
 
       setHandsFreeProcessing(true);
+      if (handsFreeProcessingTimerRef.current) {
+        clearTimeout(handsFreeProcessingTimerRef.current);
+      }
+      handsFreeProcessingTimerRef.current = setTimeout(() => {
+        handsFreeProcessingTimerRef.current = null;
+        if (isMountedRef.current) {
+          setHandsFreeProcessing(false);
+        }
+      }, 25_000);
+
       void handleSubmitRef
         .current(cleanedFinal, { autoSpeakReply: true })
         .finally(() => {
-          if (!cancelled) {
+          if (handsFreeProcessingTimerRef.current) {
+            clearTimeout(handsFreeProcessingTimerRef.current);
+            handsFreeProcessingTimerRef.current = null;
+          }
+          if (isMountedRef.current) {
             setHandsFreeProcessing(false);
           }
         });
@@ -2787,15 +2903,18 @@ export default function App() {
 
     rec.onerror = (e) => {
       if (cancelled) return;
+      setHandsFreeMicSpeaking(false);
       if (e?.error === 'not-allowed' || e?.error === 'service-not-allowed') {
         setHandsFreeError(true);
         setHandsFreeActive(false);
+        setHandsFreeProcessing(false);
         showNotice(strings.handsFreeUnsupported);
       }
     };
 
     rec.onend = () => {
       if (cancelled) return;
+      setHandsFreeMicSpeaking(false);
       if (handsFreeRecRef.current === rec) {
         handsFreeRecRef.current = null;
       }
@@ -2812,7 +2931,9 @@ export default function App() {
               rec.start();
               handsFreeRecRef.current = rec;
             } catch {
-              // ignore restart race
+              if (isMountedRef.current) {
+                setHandsFreeRestartTick((n) => n + 1);
+              }
             }
           }
         }, 280);
@@ -2824,6 +2945,11 @@ export default function App() {
       rec.start();
     } catch {
       handsFreeRecRef.current = null;
+      handsFreeRetryTimerRef.current = setTimeout(() => {
+        if (!cancelled && isMountedRef.current) {
+          setHandsFreeRestartTick((n) => n + 1);
+        }
+      }, 450);
     }
 
     return () => {
@@ -2844,6 +2970,7 @@ export default function App() {
   }, [
     handsFreeActive,
     handsFreeProcessing,
+    handsFreeRestartTick,
     isBusy,
     settings.language,
     showNotice,
@@ -2853,12 +2980,56 @@ export default function App() {
     voiceModeVisible,
   ]);
 
-  // Auto-stop chat dictation if music starts playing in chat (unless continuous hands-free mode is on)
+  // Smooth Music Audio Ducking while mic, "أحمد اسمعني", or live voice interaction is speaking/replying
+  const shouldDuckMusic = Boolean(
+    isRecording ||
+      isTranscribingMic ||
+      voiceOverlayDucking ||
+      handsFreeStartupDuck ||
+      handsFreeMicSpeaking ||
+      handsFreeProcessing ||
+      (handsFreeActive && (isBusy || speechStatus === 'loading' || speechStatus === 'playing'))
+  );
+  shouldDuckMusicRef.current = shouldDuckMusic;
+
   useEffect(() => {
-    if (musicEngine.isPlaying && isRecording && !handsFreeActive) {
-      stopChatMicCapture();
+    if (duckRestoreTimerRef.current) {
+      clearTimeout(duckRestoreTimerRef.current);
+      duckRestoreTimerRef.current = null;
     }
-  }, [handsFreeActive, isRecording, musicEngine.isPlaying, stopChatMicCapture]);
+
+    if (shouldDuckMusic) {
+      const snap = musicEngineRef.current.stateRef.current;
+      if (snap.isPlaying && !snap.isMuted) {
+        const duckResult = computeDuckVolume(snap.volume, snap.isMuted);
+        if (duckResult) {
+          if (preDuckVolumeRef.current === null) {
+            preDuckVolumeRef.current = duckResult.savedPreDuckVolume;
+          }
+          musicEngineRef.current.setVolume(duckResult.nextVolume, false);
+        }
+      }
+      return;
+    }
+
+    if (preDuckVolumeRef.current !== null) {
+      duckRestoreTimerRef.current = setTimeout(() => {
+        duckRestoreTimerRef.current = null;
+        if (preDuckVolumeRef.current !== null && !shouldDuckMusicRef.current) {
+          const restoreTo = preDuckVolumeRef.current;
+          preDuckVolumeRef.current = null;
+          musicEngineRef.current.setVolume(restoreTo, false);
+        }
+      }, 250);
+    }
+
+    return () => {
+      if (duckRestoreTimerRef.current) {
+        clearTimeout(duckRestoreTimerRef.current);
+        duckRestoreTimerRef.current = null;
+      }
+    };
+  }, [musicEngine.isPlaying, shouldDuckMusic]);
 
   const handleRetryLast = useCallback(async () => {
     if (!activeConversation || isBusy) return;
@@ -3551,9 +3722,16 @@ export default function App() {
                     onSeek={musicEngine.seekTo}
                     onNext={musicEngine.nextTrack}
                     onPrevious={musicEngine.previousTrack}
-                    onVolumeChange={(v) => musicEngine.setVolume(v, v === 0)}
-                    onToggleMute={musicEngine.toggleMute}
+                    onVolumeChange={(v) => {
+                      preDuckVolumeRef.current = null;
+                      musicEngine.setVolume(v, v === 0);
+                    }}
+                    onToggleMute={() => {
+                      preDuckVolumeRef.current = null;
+                      musicEngine.toggleMute();
+                    }}
                     onClose={() => {
+                      preDuckVolumeRef.current = null;
                       if (musicEngine.activeMessageId) {
                         handleCloseMusicMessage(musicEngine.activeMessageId);
                       } else {
@@ -3630,16 +3808,6 @@ export default function App() {
                     onRetry={handleRetryLast}
                     onEditImage={handleEditImage}
                     onRegenerateImage={handleRegenerateImage}
-                    musicState={musicEngine.stateRef.current}
-                    activeMusicMessageId={musicEngine.activeMessageId}
-                    musicAutoplayBlocked={musicEngine.autoplayBlocked}
-                    onMusicToggleMessage={handleToggleMusicMessage}
-                    onMusicSeek={musicEngine.seekTo}
-                    onMusicNext={musicEngine.nextTrack}
-                    onMusicPrevious={musicEngine.previousTrack}
-                    onMusicVolumeChange={(v) => musicEngine.setVolume(v, v === 0)}
-                    onMusicToggleMute={musicEngine.toggleMute}
-                    onMusicCloseMessage={handleCloseMusicMessage}
                     isLastAssistant={msg.id === lastAssistantId}
                     isBusy={isBusy}
                   />
@@ -3670,9 +3838,16 @@ export default function App() {
                     onSeek={musicEngine.seekTo}
                     onNext={musicEngine.nextTrack}
                     onPrevious={musicEngine.previousTrack}
-                    onVolumeChange={(v) => musicEngine.setVolume(v, v === 0)}
-                    onToggleMute={musicEngine.toggleMute}
+                    onVolumeChange={(v) => {
+                      preDuckVolumeRef.current = null;
+                      musicEngine.setVolume(v, v === 0);
+                    }}
+                    onToggleMute={() => {
+                      preDuckVolumeRef.current = null;
+                      musicEngine.toggleMute();
+                    }}
                     onClose={() => {
+                      preDuckVolumeRef.current = null;
                       if (musicEngine.activeMessageId) {
                         handleCloseMusicMessage(musicEngine.activeMessageId);
                       } else {
@@ -3793,6 +3968,7 @@ export default function App() {
         musicSnapshot={musicEngine.stateRef.current}
         onExecuteMusicCommand={executeLiveToolCommand}
         onMusicCommandText={(text, source) => handleMusicCommandText(text, source)}
+        onVoiceDuckChange={setVoiceOverlayDucking}
       />
 
       {/* Off-screen YouTube audio player host (never display:none or 0x0 so YouTube plays reliably while chat UI stays clean) */}

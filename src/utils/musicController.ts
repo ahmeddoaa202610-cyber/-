@@ -52,7 +52,7 @@ export function normalizeArabicCommandText(text: string): string {
 }
 
 const LEADING_FILLERS_RE =
-  /^(?:(?:من\s+فضلك|لو\s+سمحت|بعد\s+اذنك|ممكن|تقدر|ينفع|عايزك|عاوزك)\s+)*(?:(?:يا\s+)?(?:احمد(?:\s+ابو\s+النيل)?|ابو\s+النيل|صاحبي|باشا|كابتن|معلم|برنس)\s+)*(?:(?:من\s+فضلك|لو\s+سمحت|بعد\s+اذنك|ممكن|تقدر|ينفع|عايزك|عاوزك)\s+)*/;
+  /^(?:(?:من\s+فضلك|لو\s+سمحت|بعد\s+اذنك|ممكن|تقدر|ينفع|عايزك|عاوزك)\s+)*(?:(?:يا\s+)?(?:احمد(?:\s+ابو\s+النيل)?|ابو\s+النيل|صاحبي|باشا|كابتن|معلم|برنس)(?:\s+اسمعني|\s+اسمع)?\s+)*(?:(?:من\s+فضلك|لو\s+سمحت|بعد\s+اذنك|ممكن|تقدر|ينفع|عايزك|عاوزك)\s+)*/;
 
 const INFO_GUARD_RE =
   /(?:^|\s)(?:اشرح|شرح|وضح|توضيح|فسر|تفسير|حلل|تحليل|ترجم|ترجمه|كلمات|معني|تاريخ|معلومات|قصه|احكي|اذكر|مين\s+(?:اللي\s+)?غني|من\s+(?:اللي\s+)?غني|امتي\s+نزل|ليه|لماذا|ازاي|كيف|lyrics|explain|meaning|translate|who\s+sang)(?=$|\s)/i;
@@ -60,22 +60,20 @@ const INFO_GUARD_RE =
 const NON_MUSIC_TARGET_RE =
   /(?:الفيديو|فيديو|مقطع\s+فيديو|كليب\s+فيديو|دماغك|عقلك|فكر\s+بعمق|الكاميرا|الصوره|صوره|التطبيق|البرنامج|الكود|السيرفر|الميكروفون|المايك\b|الاستماع\b)/;
 
-// Explicit Stop/Close (stops and closes player completely immediately)
+// Explicit Stop/Close (closes mini player completely ONLY on explicit song/player close phrases)
 const STOP_CLOSE_ACTIVE_RE =
-  /^(?:(?:وقف|اوقف|اقفل|اسكت|انهي|ستوب)\s+(?:الاغنيه|الاغاني|الموسيقي|المزيكا|المهرجان|المشغل|التشغيل|الصوت\s+الموسيقي|ده|دي)|اقفل\s+كل\s+حاجه|كفايه\s+(?:اغاني|موسيقي|مزيكا)|stop\s+(?:playing|music|the\s+music|song|the\s+song|track|the\s+track)|close\s+(?:the\s+)?(?:music|player)|turn\s+off\s+(?:the\s+)?music|shut\s+off\s+(?:the\s+)?music)$/;
+  /^(?:(?:وقف|اوقف|اقفل|اسكت|انهي|ستوب)\s+(?:الاغنيه|الاغاني|الموسيقي|المزيكا|المهرجان|المشغل|التشغيل|الصوت\s+الموسيقي|ده|دي)|اقفلها|اقفل\s+كل\s+حاجه|كفايه\s+(?:اغاني|موسيقي|مزيكا)|stop\s+(?:playing|music|the\s+music|song|the\s+song|track|the\s+track)|close\s+(?:the\s+)?(?:music|player|song)|turn\s+off\s+(?:the\s+)?music|shut\s+off\s+(?:the\s+)?music)$/;
 
-const STOP_CLOSE_SHORT_ACTIVE_RE =
-  /^(?:وقف|اوقف|وقفها|اقفلها|اقفل|اسكت|بس|كفايه|ستوب|stop|close)$/;
-
-// Pause (explicit temporary pause — keeps player open so user can resume)
+// Pause (temporary pause — keeps mini bar open so user can resume with "كمّل")
 const PAUSE_EXPLICIT_RE =
   /^(?:ايقاف\s+(?:مؤقت|الاغنيه|الموسيقي|التشغيل)|وقف\s+(?:مؤقت|موقتا)|هات\s+ستوب|pause(?:\s+(?:the\s+)?(?:music|song|track|playback|it))?)$/;
 
-const PAUSE_SHORT_ACTIVE_RE = /^(?:ايقاف|pause)$/;
+const PAUSE_SHORT_ACTIVE_RE =
+  /^(?:وقف|اقف|قف|اوقف|وقفها|وقف\s+شويه|وقف\s+ثانيه|ايقاف|ستوب|pause)$/;
 
 // Resume / Replay
 const RESUME_EXPLICIT_RE =
-  /^(?:كمل\s+(?:تشغيل|الاغنيه|الموسيقي|المزيكا|المهرجان|تاني)?|استكمل\s+(?:التشغيل|الاغنيه|الموسيقي)|ستانف\s+(?:التشغيل|الاغنيه)|استئناف\s+(?:التشغيل|الاغنيه)|رجع\s+(?:الاغنيه|التشغيل)|شغل\s+تاني|شغلها\s+تاني|شغل\s+الاغنيه\s+تاني|اعمل\s+استئناف|resume(?:\s+(?:the\s+)?(?:music|song|track|playback))?|continue(?:\s+(?:playing|music|song))?|unpause|play\s+again)$/;
+  /^(?:كمل\s+(?:تشغيل|الاغنيه|الموسيقي|المزيكا|المهرجان)|استكمل\s+(?:التشغيل|الاغنيه|الموسيقي)|ستانف\s+(?:التشغيل|الاغنيه)|استئناف\s+(?:التشغيل|الاغنيه)|رجع\s+(?:الاغنيه|التشغيل)|شغل\s+تاني|شغلها\s+تاني|شغل\s+الاغنيه\s+تاني|اعمل\s+استئناف|resume\s+(?:the\s+)?(?:music|song|track|playback)|continue\s+(?:playing|music|song)|unpause|play\s+again)$/;
 
 const RESUME_SHORT_ACTIVE_RE = /^(?:كمل|شغل|ابدا|play|resume|continue)$/;
 
@@ -84,14 +82,14 @@ const NEXT_EXPLICIT_RE =
   /^(?:(?:شغل|هات|حط|جيب)\s+(?:الاغنيه\s+)?(?:اللي\s+بعدها|اللي\s+بعده|التاليه|التالي)|الاغنيه\s+اللي\s+بعدها|المهرجان\s+اللي\s+بعده|تخطي\s+(?:الاغنيه|المقطع)?|next\s+(?:song|track|one)|skip(?:\s+(?:song|track|this))?)$/;
 
 const NEXT_SHORT_ACTIVE_RE =
-  /^(?:اللي\s+بعد(?:ها|ه)?|الي\s+بعد(?:ها|ه)?|التالي(?:ه)?|بعدها|غيرها|هات\s+غيرها|تخطي|next|skip)$/;
+  /^(?:اللي\s+بعد(?:ها|ه)?|الي\s+بعد(?:ها|ه)?|التالي(?:ه)?|بعدها|غيرها|هات\s+غيرها|تخطي|عديها|اقلب|next|skip)$/;
 
 // Previous track
 const PREVIOUS_EXPLICIT_RE =
   /^(?:(?:ارجع|رجعني|شغل|هات|جيب)\s+(?:للاغنيه\s+|الاغنيه\s+|ل)?(?:السابقه|اللي\s+قبلها|اللي\s+قبله|القديمه)|الاغنيه\s+السابقه|الاغنيه\s+اللي\s+قبلها|ارجع\s+ورا|previous\s+(?:song|track|one)|prev\s+(?:song|track)|go\s+back(?:\s+a\s+song)?|back\s+song)$/;
 
 const PREVIOUS_SHORT_ACTIVE_RE =
-  /^(?:اللي\s+قبل(?:ها|ه)?|الي\s+قبل(?:ها|ه)?|السابق(?:ه)?|قبلها|ارجع|previous|prev)$/;
+  /^(?:اللي\s+قبل(?:ها|ه)?|الي\s+قبل(?:ها|ه)?|السابق(?:ه)?|قبلها|ارجع|رجعني|previous|prev)$/;
 
 // Status query ("إيه اللي شغال دلوقتي", "اسم الأغنية إيه")
 const STATUS_QUERY_RE =
@@ -105,10 +103,10 @@ const VOLUME_UNMUTE_RE =
   /^(?:رجع\s+الصوت|افتح\s+الصوت|فك\s+الكتم|الغي\s+الكتم|شغل\s+الصوت|unmute(?:\s+(?:music|audio|sound|player))?)$/;
 
 const VOLUME_DOWN_RE =
-  /^(?:وطي\s*(?:الصوت|الموسيقي|الاغنيه|شويه)?|قلل\s*(?:الصوت|الموسيقي)|اخفض\s*(?:الصوت|الموسيقي)|نزل\s+الصوت|صوت\s+اقل|volume\s+down|turn\s+(?:the\s+)?(?:volume|music|it)\s+down|lower\s+(?:the\s+)?volume|quieter|softer)$/;
+  /^(?:وطي(?:ها)?(?:\s+(?:الصوت|الموسيقي|المزيكا|الاغنيه))?(?:\s+شويه)?|هدي\s+(?:الصوت|الموسيقي|المزيكا|الاغنيه)(?:\s+شويه)?|قلل\s*(?:الصوت|الموسيقي|المزيكا)|اخفض\s*(?:الصوت|الموسيقي)|نزل\s+الصوت|صوت\s+اقل|volume\s+down|turn\s+(?:the\s+)?(?:volume|music|it)\s+down|lower\s+(?:the\s+)?volume|quieter|softer)$/;
 
 const VOLUME_UP_RE =
-  /^(?:علي\s*(?:الصوت|الموسيقي|الاغنيه|شويه)?|ارفع\s*(?:الصوت|الموسيقي|الاغنيه)?|زود\s*(?:الصوت|الموسيقي)|كبر\s+الصوت|اعلي\s+شويه|volume\s+up|turn\s+(?:the\s+)?(?:volume|music|it)\s+up|raise\s+(?:the\s+)?volume|louder)$/;
+  /^(?:علي(?:ها)?(?:\s+(?:الصوت|الموسيقي|المزيكا|الاغنيه))?(?:\s+شويه)?|ارفع\s+(?:الصوت|الموسيقي|المزيكا|الاغنيه)(?:\s+شويه)?|زود\s*(?:الصوت|الموسيقي|المزيكا)|كبر\s+الصوت|اعلي\s+شويه|volume\s+up|turn\s+(?:the\s+)?(?:volume|music|it)\s+up|raise\s+(?:the\s+)?volume|louder)$/;
 
 const VOLUME_MEDIUM_RE =
   /^(?:خلي\s+الصوت\s+(?:متوسط|وسط|عادي|نص)|اجعل\s+الصوت\s+متوسط|الصوت\s+(?:متوسط|وسط)|صوت\s+متوسط|medium\s+volume|set\s+volume\s+(?:to\s+)?medium)$/;
@@ -126,9 +124,35 @@ const VOLUME_NUMERIC_RE =
 const PLAYLIST_REQUEST_RE =
   /^(?:(?:عايز|عاوز|نفسي|محتاج|حابب)\s+(?:اسمع\s+|تسمعني\s+)?)?(?:(?:شغل|شغلي|شغللي|شغلنا|تشغل|تشغلنا|هات|هاتلي|هاتلنا|سمعني|تسمعني|سمعنا|ابدا|افتح|حط|اسمع|عايز|عاوز)\s+(?:لي\s+|ليا\s+|لنا\s+)?(?:قائمه|بلاي\s*ليست|بلايليست|ميكس|كولكشن|مجموعه)\s+(?:اغاني\s+|موسيقي\s+|مهرجانات\s+)?(.+)|(?:شغل|شغلي|شغللي|شغلنا|تشغل|تشغلنا|هات|هاتلي|هاتلنا|سمعني|تسمعني|سمعنا|اسمع|عايز|عاوز)\s+(?:لي\s+|ليا\s+|لنا\s+)?اغاني\s+(هادئه|هاديه|هادي|رايقه|رومانسيه|رومانسي|طرب|كلاسيك|حزينه|سعيده|حماسيه|رياضه|مذاكره|تركيز|شغل|قديمه|جديده)|(?:play|start)\s+(?:a\s+|the\s+)?(.+?)\s*(?:playlist|mix)|(?:play|start)\s+(?:playlist|mix)\s+(.+))$/i;
 
+export const DEFAULT_DUCK_VOLUME = 20;
+
 export function clampVolume(vol: number): number {
   if (!Number.isFinite(vol)) return 100;
   return Math.max(0, Math.min(100, Math.round(vol)));
+}
+
+export function resolveVolumeCommandBase(
+  currentVolume: number,
+  preDuckVolume: number | null | undefined
+): number {
+  if (typeof preDuckVolume === 'number' && Number.isFinite(preDuckVolume)) {
+    return clampVolume(preDuckVolume);
+  }
+  return clampVolume(currentVolume);
+}
+
+export function computeDuckVolume(
+  currentVolume: number,
+  isMuted: boolean,
+  duckLevel = DEFAULT_DUCK_VOLUME
+): { nextVolume: number; savedPreDuckVolume: number } | null {
+  if (isMuted) return null;
+  const clamped = clampVolume(currentVolume);
+  if (clamped <= duckLevel) return null;
+  return {
+    nextVolume: duckLevel,
+    savedPreDuckVolume: clamped,
+  };
 }
 
 export function normalizeCommandForDedup(cmd: AlexaMusicCommand): string {
@@ -230,11 +254,8 @@ export function parseAlexaMusicCommand(
     }
   }
 
-  // 3. Stop/Close vs Pause vs Resume
+  // 3. Explicit Stop/Close vs Pause vs Resume
   if (STOP_CLOSE_ACTIVE_RE.test(normalized)) {
-    return { type: 'stop' };
-  }
-  if (hasActiveTrack && STOP_CLOSE_SHORT_ACTIVE_RE.test(normalized)) {
     return { type: 'stop' };
   }
 
@@ -245,7 +266,7 @@ export function parseAlexaMusicCommand(
     return { type: 'pause' };
   }
 
-  if (RESUME_EXPLICIT_RE.test(normalized)) {
+  if (hasAnyHistory && RESUME_EXPLICIT_RE.test(normalized)) {
     return { type: 'resume' };
   }
   if (hasAnyHistory && !options.isPlaying && RESUME_SHORT_ACTIVE_RE.test(normalized)) {

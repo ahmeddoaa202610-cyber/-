@@ -820,10 +820,13 @@ export function useMusicEngine(language: Language) {
       setIsLoading(true);
       setError(null);
       setAutoplayBlocked(false);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 12_000);
       try {
         const res = await fetch(getFullServerUrl('/api/youtube/search'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...getDeviceHeaders() },
+          signal: controller.signal,
           body: JSON.stringify({ query, language, mode: 'audio' }),
         });
         const data = (await res.json().catch(() => ({}))) as {
@@ -861,8 +864,9 @@ export function useMusicEngine(language: Language) {
         if (reqId !== searchSeqRef.current || !isMountedRef.current) {
           return { ok: false, tracks: [] };
         }
+        const isAbort = err instanceof Error && err.name === 'AbortError';
         const msg =
-          err instanceof Error && err.message
+          !isAbort && err instanceof Error && err.message
             ? err.message
             : language === 'ar'
               ? 'تعذّر الاتصال بخدمة البحث الصوتي.'
@@ -870,6 +874,7 @@ export function useMusicEngine(language: Language) {
         setError(msg);
         return { ok: false, tracks: [], error: msg };
       } finally {
+        clearTimeout(timeoutId);
         if (reqId === searchSeqRef.current && isMountedRef.current) {
           setIsLoading(false);
         }
@@ -881,7 +886,7 @@ export function useMusicEngine(language: Language) {
   const executeAlexaCommand = useCallback(
     async (
       cmd: AlexaMusicCommand,
-      options?: { messageId?: string | null; skipDedup?: boolean }
+      options?: { messageId?: string | null; skipDedup?: boolean; baseVolume?: number }
     ): Promise<MusicExecutionOutcome> => {
       if (!options?.skipDedup && dedupRef.current.shouldSkip(cmd)) {
         return {
@@ -988,7 +993,11 @@ export function useMusicEngine(language: Language) {
         }
 
         case 'volume_up': {
-          const base = stateRef.current.isMuted ? 0 : stateRef.current.volume;
+          const fallbackBase = stateRef.current.isMuted ? 0 : stateRef.current.volume;
+          const base =
+            typeof options?.baseVolume === 'number' && Number.isFinite(options.baseVolume)
+              ? clampVolume(options.baseVolume)
+              : fallbackBase;
           const next = clampVolume(base + cmd.delta);
           setVolume(next, false);
           return {
@@ -1000,7 +1009,11 @@ export function useMusicEngine(language: Language) {
         }
 
         case 'volume_down': {
-          const next = clampVolume(stateRef.current.volume - cmd.delta);
+          const base =
+            typeof options?.baseVolume === 'number' && Number.isFinite(options.baseVolume)
+              ? clampVolume(options.baseVolume)
+              : stateRef.current.volume;
+          const next = clampVolume(base - cmd.delta);
           setVolume(next, next === 0);
           return {
             ok: true,

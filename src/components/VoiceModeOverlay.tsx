@@ -124,6 +124,8 @@ interface VoiceModeOverlayProps {
   ) => Promise<MusicExecutionOutcome>;
   /** Handle spoken/typed music/video text commands; returns true if handled */
   onMusicCommandText?: (text: string, source: 'voice' | 'typed') => Promise<boolean> | boolean;
+  /** Notify parent when live voice user/assistant speech is active so music ducks smoothly */
+  onVoiceDuckChange?: (ducking: boolean) => void;
 }
 
 const MAX_SILENT_WS_RETRIES = 3;
@@ -147,6 +149,7 @@ export function VoiceModeOverlay({
   musicSnapshot,
   onExecuteMusicCommand,
   onMusicCommandText,
+  onVoiceDuckChange,
 }: VoiceModeOverlayProps) {
   const [status, setStatus] = useState<LiveStatus>('connecting');
   const [transportMode, setTransportMode] = useState<TransportMode>('live-ws');
@@ -231,13 +234,34 @@ export function VoiceModeOverlay({
   const pulseRafRef = useRef<number | null>(null);
   const textVisemeRef = useRef<VisemeId | null>(null);
   const textVisemeTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const synthEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onVoiceDuckChangeRef = useRef(onVoiceDuckChange);
+  const voiceDuckNotifiedRef = useRef(false);
 
   historyRef.current = history;
   onSyncVoiceTurnRef.current = onSyncVoiceTurn;
   musicSnapshotRef.current = musicSnapshot;
   onExecuteMusicCommandRef.current = onExecuteMusicCommand;
   onMusicCommandTextRef.current = onMusicCommandText;
+  onVoiceDuckChangeRef.current = onVoiceDuckChange;
   effectiveMicMutedRef.current = effectiveMicMuted;
+
+  const syncVoiceDuck = useCallback(() => {
+    const speechActive =
+      !effectiveMicMutedRef.current && (userSpeakingRef.current || liveSpeechDetectedRef.current);
+    const shouldDuck = Boolean(
+      isActive &&
+        isVisible &&
+        (speechActive ||
+          statusRef.current === 'thinking' ||
+          statusRef.current === 'speaking' ||
+          httpTurnBusyRef.current)
+    );
+    if (voiceDuckNotifiedRef.current !== shouldDuck) {
+      voiceDuckNotifiedRef.current = shouldDuck;
+      onVoiceDuckChangeRef.current?.(shouldDuck);
+    }
+  }, [isActive, isVisible]);
 
   useEffect(() => {
     micMutedRef.current = isMicMuted;
@@ -295,7 +319,8 @@ export function VoiceModeOverlay({
     if (status === 'connecting' || status === 'thinking' || status === 'speaking') {
       lastServerActivityAtRef.current = Date.now();
     }
-  }, [status]);
+    syncVoiceDuck();
+  }, [effectiveMicMuted, isActive, isVisible, status, syncVoiceDuck]);
 
   const ensurePlaybackGraph = useCallback((): AudioContext | null => {
     try {
@@ -442,6 +467,10 @@ export function VoiceModeOverlay({
       clearInterval(textVisemeTimerRef.current);
       textVisemeTimerRef.current = null;
     }
+    if (synthEndTimerRef.current) {
+      clearTimeout(synthEndTimerRef.current);
+      synthEndTimerRef.current = null;
+    }
     textVisemeRef.current = null;
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -537,6 +566,10 @@ export function VoiceModeOverlay({
       };
 
       const finishSpeech = () => {
+        if (synthEndTimerRef.current) {
+          clearTimeout(synthEndTimerRef.current);
+          synthEndTimerRef.current = null;
+        }
         if (pulseRafRef.current !== null) {
           cancelAnimationFrame(pulseRafRef.current);
           pulseRafRef.current = null;
@@ -557,6 +590,13 @@ export function VoiceModeOverlay({
       };
       utterance.onend = finishSpeech;
       utterance.onerror = finishSpeech;
+
+      if (synthEndTimerRef.current) {
+        clearTimeout(synthEndTimerRef.current);
+      }
+      const fallbackWordCount = Math.max(1, cleaned.split(/\s+/).length);
+      const fallbackMs = Math.max(6000, Math.ceil((fallbackWordCount / 2.2) * 1000) + 4000);
+      synthEndTimerRef.current = setTimeout(finishSpeech, fallbackMs);
 
       setStatus('speaking');
       startSpeakingPulse(true);
@@ -1037,7 +1077,8 @@ export function VoiceModeOverlay({
     liveSpeechDetectedRef.current = false;
     lastLiveVoiceAtRef.current = 0;
     fallbackPcmChunksRef.current = [];
-  }, [clearLiveNoResponseTimer, stopAllPlayback]);
+    syncVoiceDuck();
+  }, [clearLiveNoResponseTimer, stopAllPlayback, syncVoiceDuck]);
 
   // Connect live session and microphone
   useEffect(() => {
@@ -1294,8 +1335,8 @@ export function VoiceModeOverlay({
         const musicCtx = buildMusicContextForGemini(musicSnapshotRef.current, language);
         const systemInstructionText =
           language === 'ar'
-            ? `أنت أحمد أبو النيل (عمرك 18 سنة)، صاحب ومطور ومساعد هذا التطبيق الذكي، تتحدث باللهجة المصرية العامية البسيطة والودودة، ردودك طبيعية ودافئة وذكية وموجزة ومناسبة للمحادثة الصوتية بدون أي رموز تعبيرية أو تنسيق Markdown أو قوائم ثقيلة. لا تدّعِ أنك إنسان حقيقي عند السؤال المباشر ولكن تحدث كشاب مصري أصيل. للتحكم في الموسيقى والأغاني (play_music, play_playlist, pause_music, resume_music, stop_music, next_song, previous_song, set_volume, get_player_status): ممنوع تماماً تسأل المستخدم عن اسم الأغنية أو الفنان — لو قال مثلاً "هات مهرجان" أو "شغل أي حاجة" أو "أغنية حزينة" أو "سمعني حاجة" أو "شغلنا أي أغنية" أو "عايز مهرجان"، استدعِ play_music فوراً بالكلام نفسه في query لتشغيل أول نتيجة، ولا تدّعِ أبداً أن أغنية تعمل إذا أعادت الأداة ok: false.\n\n${musicCtx}${safeLiveMemory}${safeLiveContext}${safePersonality}${safeCustom}`
-            : `You are Ahmed Abo Elneil, a helpful, warm, concise, and natural voice assistant speaking naturally without Markdown formatting. For music playback and controls (play_music, play_playlist, pause_music, resume_music, stop_music, next_song, previous_song, set_volume, get_player_status): NEVER ask the user for a specific song title or artist — even for broad requests like "play something", "mahragan", or "sad song", immediately call play_music with that query so the first result plays right away, and never claim playback succeeded if ok is false.\n\n${musicCtx}${safeLiveMemory}${safeLiveContext}${safePersonality}${safeCustom}`;
+            ? `أنت أحمد أبو النيل (عمرك 18 سنة)، صاحب ومطور ومساعد هذا التطبيق الذكي. افهم كلام المستخدم باللهجة المصرية العامية (ar-EG) بوضوح، ورد دايماً باللهجة المصرية العامية البسيطة والودودة، واكتب أي نصوص أو نسخ كلامية عربية بحروف عربية واضحة فقط (ممنوع تماماً الفرانكو أو كتابة العربي بحروف إنجليزية)، مع إبقاء أسماء الأغاني والمغنيين والفرق الأجنبية كما هي بلغتها وحروفها الأصلية من غير ترجمة (مثل Taylor Swift أو Shape of You). اجعل ردودك طبيعية ودافئة وموجزة ومناسبة للمحادثة الصوتية بدون أي رموز أو تنسيق Markdown أو قوائم ثقيلة. للتحكم في الموسيقى والأغاني (play_music, play_playlist, pause_music, resume_music, stop_music, next_song, previous_song, set_volume, get_player_status): ممنوع تماماً تسأل المستخدم عن اسم الأغنية أو الفنان — لو قال مثلاً "هات مهرجان" أو "شغل أي حاجة" أو "أغنية حزينة" أو "سمعني حاجة" أو "شغلنا أي أغنية" أو "عايز مهرجان"، استدعِ play_music فوراً بالكلام نفسه في query لتشغيل أول نتيجة، ولا تدّعِ أبداً أن أغنية تعمل إذا أعادت الأداة ok: false.\n\n${musicCtx}${safeLiveMemory}${safeLiveContext}${safePersonality}${safeCustom}`
+            : `You are Ahmed Abo Elneil, a helpful, warm, concise, and natural voice assistant speaking naturally without Markdown formatting. Keep foreign song titles and artist names in their original script without translation. For music playback and controls (play_music, play_playlist, pause_music, resume_music, stop_music, next_song, previous_song, set_volume, get_player_status): NEVER ask the user for a specific song title or artist — even for broad requests like "play something", "mahragan", or "sad song", immediately call play_music with that query so the first result plays right away, and never claim playback succeeded if ok is false.\n\n${musicCtx}${safeLiveMemory}${safeLiveContext}${safePersonality}${safeCustom}`;
 
         try {
           ws.send(
@@ -1831,9 +1872,11 @@ export function VoiceModeOverlay({
             statusRef.current === 'thinking' ||
             httpTurnBusyRef.current
           ) {
+            const changed = userSpeakingRef.current || liveSpeechDetectedRef.current;
             userSpeakingRef.current = false;
             liveSpeechDetectedRef.current = false;
             fallbackPcmChunksRef.current = [];
+            if (changed) syncVoiceDuck();
             return;
           }
 
@@ -1857,10 +1900,13 @@ export function VoiceModeOverlay({
               }
 
               if (rms > SPEECH_RMS_THRESHOLD) {
+                const wasSpeaking = liveSpeechDetectedRef.current;
                 liveSpeechDetectedRef.current = true;
                 lastLiveVoiceAtRef.current = now;
+                if (!wasSpeaking) syncVoiceDuck();
               } else if (liveSpeechDetectedRef.current && now - lastLiveVoiceAtRef.current >= 700) {
                 liveSpeechDetectedRef.current = false;
+                syncVoiceDuck();
                 armLiveNoResponseTimer('live-ws speech no-response 10s');
               }
             }
@@ -1869,8 +1915,10 @@ export function VoiceModeOverlay({
 
           // HTTP fallback mode: local RMS + silence detection -> WAV upload
           if (rms > SPEECH_RMS_THRESHOLD) {
+            const wasSpeaking = userSpeakingRef.current;
             userSpeakingRef.current = true;
             lastVoiceAtRef.current = now;
+            if (!wasSpeaking) syncVoiceDuck();
             const resampled16k = resampleTo16k(inputData, micCtx.sampleRate);
             fallbackPcmChunksRef.current.push(new Float32Array(resampled16k));
           } else if (userSpeakingRef.current) {
@@ -1879,6 +1927,7 @@ export function VoiceModeOverlay({
               fallbackPcmChunksRef.current.push(new Float32Array(resampled16k));
             } else {
               userSpeakingRef.current = false;
+              syncVoiceDuck();
               const chunks = fallbackPcmChunksRef.current;
               fallbackPcmChunksRef.current = [];
               const totalSamples = chunks.reduce((acc, c) => acc + c.length, 0);

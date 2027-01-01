@@ -3,11 +3,14 @@ import test from 'node:test';
 import {
   buildMusicContextForGemini,
   clampVolume,
+  computeDuckVolume,
+  DEFAULT_DUCK_VOLUME,
   formatPlayerStatusReply,
   mapToolCallToAlexaCommand,
   MUSIC_LIVE_TOOLS,
   MusicCommandDeduplicator,
   parseAlexaMusicCommand,
+  resolveVolumeCommandBase,
 } from './musicController.ts';
 
 test('parseAlexaMusicCommand supports full Egyptian Arabic music command suite', () => {
@@ -56,12 +59,12 @@ test('parseAlexaMusicCommand supports full Egyptian Arabic music command suite',
     query: 'تامر حسني',
   });
 
-  // Stop/Close vs Pause vs Resume
+  // Pause (keeps mini bar open) vs Explicit Close vs Resume
   assert.deepEqual(parseAlexaMusicCommand('وقف', { hasActiveTrack: true }), {
-    type: 'stop',
+    type: 'pause',
   });
-  assert.deepEqual(parseAlexaMusicCommand('اقفل', { hasActiveTrack: true }), {
-    type: 'stop',
+  assert.deepEqual(parseAlexaMusicCommand('إيقاف مؤقت', { hasActiveTrack: true }), {
+    type: 'pause',
   });
   assert.deepEqual(parseAlexaMusicCommand('اقفل الأغنية', { hasActiveTrack: true }), {
     type: 'stop',
@@ -72,14 +75,21 @@ test('parseAlexaMusicCommand supports full Egyptian Arabic music command suite',
   assert.deepEqual(parseAlexaMusicCommand('وقف الموسيقى', { hasActiveTrack: false }), {
     type: 'stop',
   });
-  assert.deepEqual(parseAlexaMusicCommand('كفاية', { hasActiveTrack: true }), {
+  assert.deepEqual(parseAlexaMusicCommand('اقفل المشغل', { hasActiveTrack: true }), {
     type: 'stop',
+  });
+  // Bare "اقفل" / "اسكت" / "كفاية" must NOT silently close the music player
+  assert.deepEqual(parseAlexaMusicCommand('اقفل', { hasActiveTrack: true }), {
+    type: 'none',
+  });
+  assert.deepEqual(parseAlexaMusicCommand('كفاية', { hasActiveTrack: true }), {
+    type: 'none',
   });
   assert.deepEqual(parseAlexaMusicCommand('اسكت', { hasActiveTrack: true }), {
-    type: 'stop',
+    type: 'none',
   });
-  assert.deepEqual(parseAlexaMusicCommand('إيقاف مؤقت', { hasActiveTrack: true }), {
-    type: 'pause',
+  assert.deepEqual(parseAlexaMusicCommand('كمّل', { hasActiveTrack: true, isPlaying: false }), {
+    type: 'resume',
   });
   assert.deepEqual(parseAlexaMusicCommand('كمّل تشغيل', { hasActiveTrack: true }), {
     type: 'resume',
@@ -90,9 +100,15 @@ test('parseAlexaMusicCommand supports full Egyptian Arabic music command suite',
   assert.deepEqual(parseAlexaMusicCommand('كمّل', { hasActiveTrack: false, hasLastPlayed: true }), {
     type: 'resume',
   });
+  assert.deepEqual(parseAlexaMusicCommand('كمّل', { hasActiveTrack: false, hasLastPlayed: false }), {
+    type: 'none',
+  });
 
-  // Next & Previous
+  // Next & Previous (including Egyptian forms & "أحمد اسمعني" wake prefix)
   assert.deepEqual(parseAlexaMusicCommand('التالي', { hasActiveTrack: true }), {
+    type: 'next',
+  });
+  assert.deepEqual(parseAlexaMusicCommand('اللي بعدها', { hasActiveTrack: true }), {
     type: 'next',
   });
   assert.deepEqual(parseAlexaMusicCommand('شغّل الأغنية اللي بعدها', { hasActiveTrack: true }), {
@@ -104,10 +120,21 @@ test('parseAlexaMusicCommand supports full Egyptian Arabic music command suite',
   assert.deepEqual(parseAlexaMusicCommand('اللي قبلها', { hasActiveTrack: true }), {
     type: 'previous',
   });
+  assert.deepEqual(parseAlexaMusicCommand('أحمد اسمعني وقف', { hasActiveTrack: true }), {
+    type: 'pause',
+  });
 
-  // Volume
+  // Volume (short Egyptian forms & standard forms)
+  assert.deepEqual(parseAlexaMusicCommand('وطي'), {
+    type: 'volume_down',
+    delta: 25,
+  });
   assert.deepEqual(parseAlexaMusicCommand('وطي الصوت'), {
     type: 'volume_down',
+    delta: 25,
+  });
+  assert.deepEqual(parseAlexaMusicCommand('علّي'), {
+    type: 'volume_up',
     delta: 25,
   });
   assert.deepEqual(parseAlexaMusicCommand('علي الصوت'), {
@@ -242,4 +269,17 @@ test('formatPlayerStatusReply and buildMusicContextForGemini accurately reflect 
     'ar'
   );
   assert.ok(emptyReply.includes('مفيش'));
+});
+
+test('ducking helpers lower playing music volume and preserve pre-duck base volume for commands', () => {
+  assert.deepEqual(computeDuckVolume(80, false), {
+    nextVolume: DEFAULT_DUCK_VOLUME,
+    savedPreDuckVolume: 80,
+  });
+  assert.equal(computeDuckVolume(15, false), null);
+  assert.equal(computeDuckVolume(80, true), null);
+
+  assert.equal(resolveVolumeCommandBase(20, 80), 80);
+  assert.equal(resolveVolumeCommandBase(65, null), 65);
+  assert.equal(resolveVolumeCommandBase(20, 120), 100);
 });
